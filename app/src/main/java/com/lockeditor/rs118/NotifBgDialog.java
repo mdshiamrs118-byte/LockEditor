@@ -132,8 +132,8 @@ public final class NotifBgDialog {
         box.addView(sb, new LinearLayout.LayoutParams(-1, Math.round(36 * d)));
 
         TextView note = new TextView(a);
-        note.setText("Applies to notification cards on the lock screen only. Their text keeps its colour, "
-                + "so pick a dark colour if the text is white.");
+        note.setText("Replaces the colour of the notification cards on the lock screen (the original background is not drawn). "
+                + "Their text keeps its colour, so pick a dark colour if the text is white.");
         note.setTextColor(ui.sub);
         note.setTextSize(11);
         note.setPadding(0, Math.round(6 * d), 0, 0);

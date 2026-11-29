@@ -548,10 +548,72 @@ final class KeyguardHooks {
         return null;
     }
 
-    /**
-     * Custom colour (SRC_IN keeps the card's rounded shape and scales its alpha) while the lock screen is showing;
-     * otherwise SystemUI's own tint is put back.
-     */
+    // The card's drawable is a ripple (a LayerDrawable) whose shape layer(s) hold the card colour.
+    // Custom colour = edit that original layer's colour (and clear SystemUI's tint filter), so nothing is drawn twice.
+    private static final Map<android.graphics.drawable.Drawable, Object> bgOrig =
+            Collections.synchronizedMap(new WeakHashMap<android.graphics.drawable.Drawable, Object>());
+    private static boolean bgDumped;
+
+    private static void shapeLayers(android.graphics.drawable.Drawable d, List<android.graphics.drawable.Drawable> out, int depth) {
+        if (d == null || depth > 4) return;
+        if (d instanceof android.graphics.drawable.LayerDrawable) { // also RippleDrawable
+            android.graphics.drawable.LayerDrawable l = (android.graphics.drawable.LayerDrawable) d;
+            for (int i = 0; i < l.getNumberOfLayers(); i++) shapeLayers(l.getDrawable(i), out, depth + 1);
+        } else if (d instanceof android.graphics.drawable.GradientDrawable || d instanceof android.graphics.drawable.ColorDrawable) {
+            out.add(d);
+        }
+    }
+
+    private static void setShapeColor(android.graphics.drawable.Drawable d, int argb) {
+        if (!bgOrig.containsKey(d)) {
+            bgOrig.put(d, d instanceof android.graphics.drawable.GradientDrawable
+                    ? (Object) ((android.graphics.drawable.GradientDrawable) d).getColor()
+                    : (Object) Integer.valueOf(((android.graphics.drawable.ColorDrawable) d).getColor()));
+        }
+        if (d instanceof android.graphics.drawable.GradientDrawable) ((android.graphics.drawable.GradientDrawable) d).setColor(argb);
+        else ((android.graphics.drawable.ColorDrawable) d).setColor(argb);
+    }
+
+    private static void restoreShape(android.graphics.drawable.Drawable d) {
+        if (!bgOrig.containsKey(d)) return;
+        Object o = bgOrig.remove(d);
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            ((android.graphics.drawable.GradientDrawable) d).setColor((android.content.res.ColorStateList) o);
+        } else if (o instanceof Integer) {
+            ((android.graphics.drawable.ColorDrawable) d).setColor((Integer) o);
+        }
+    }
+
+    private static String describe(android.graphics.drawable.Drawable d, int depth) {
+        if (d == null) return "null";
+        String n = d.getClass().getSimpleName();
+        if (d instanceof android.graphics.drawable.LayerDrawable && depth < 4) {
+            android.graphics.drawable.LayerDrawable l = (android.graphics.drawable.LayerDrawable) d;
+            StringBuilder sb = new StringBuilder(n).append('[');
+            for (int i = 0; i < l.getNumberOfLayers(); i++) sb.append(i > 0 ? ", " : "").append(describe(l.getDrawable(i), depth + 1));
+            return sb.append(']').toString();
+        }
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            android.content.res.ColorStateList cs = ((android.graphics.drawable.GradientDrawable) d).getColor();
+            return n + (cs == null ? "#none" : "#" + Integer.toHexString(cs.getDefaultColor()));
+        }
+        if (d instanceof android.graphics.drawable.ColorDrawable)
+            return n + "#" + Integer.toHexString(((android.graphics.drawable.ColorDrawable) d).getColor());
+        return n;
+    }
+
+    /** One line in the Status log describing what a notification card is made of (helps when a ROM differs). */
+    private static void dumpBgOnce(View v, android.graphics.drawable.Drawable d) {
+        if (bgDumped) return;
+        bgDumped = true;
+        StringBuilder sb = new StringBuilder();
+        if (v.getParent() instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v.getParent();
+            for (int i = 0; i < g.getChildCount(); i++) sb.append(g.getChildAt(i).getClass().getSimpleName()).append(' ');
+        }
+        dlog("notification card: " + v.getClass().getSimpleName() + " in [" + sb.toString().trim() + "], drawable " + describe(d, 0));
+    }
+
     static void applyNotifBg(View v) {
         try {
             bgViews.put(v, Boolean.TRUE);
@@ -567,10 +629,19 @@ final class KeyguardHooks {
             Object o = bgField.get(v);
             if (!(o instanceof android.graphics.drawable.Drawable)) return;
             android.graphics.drawable.Drawable d = (android.graphics.drawable.Drawable) o;
+            List<android.graphics.drawable.Drawable> shapes = new ArrayList<>();
+            shapeLayers(d, shapes, 0);
             if (c.notifBg && lockShown) {
                 bgTouched = true;
-                d.setColorFilter(new android.graphics.PorterDuffColorFilter(c.notifBgColor, android.graphics.PorterDuff.Mode.SRC_IN));
+                dumpBgOnce(v, d);
+                if (shapes.isEmpty()) { // unknown drawable: tint it instead
+                    d.setColorFilter(new android.graphics.PorterDuffColorFilter(c.notifBgColor, android.graphics.PorterDuff.Mode.SRC_IN));
+                } else {
+                    d.clearColorFilter(); // SystemUI's own tint must not blend over our colour
+                    for (int i = 0; i < shapes.size(); i++) setShapeColor(shapes.get(i), i == 0 ? c.notifBgColor : 0);
+                }
             } else {
+                for (android.graphics.drawable.Drawable sh : shapes) restoreShape(sh);
                 int tint = tintField != null ? tintField.getInt(v) : 0;
                 if (tint != 0) d.setColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_ATOP);
                 else d.clearColorFilter();
