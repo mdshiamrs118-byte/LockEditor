@@ -100,6 +100,10 @@ final class KeyguardHooks {
                     View v = (View) p.thisObject;
                     if (logCtx == null) setLogCtx(v.getContext());
                     String n = v.getClass().getName();
+                    if (!lateDone && (n.startsWith("com.android.systemui") || n.startsWith("com.android.keyguard"))) {
+                        lateDone = true; // a SystemUI view's class loader certainly sees SystemUI's classes
+                        installNotifHooks(v.getClass().getClassLoader(), true);
+                    }
                     if (n.equals("com.android.keyguard.KeyguardStatusView")) onStatusView((ViewGroup) v);
                     else if (n.equals("com.android.systemui.statusbar.phone.KeyguardBottomAreaView")) onBottomArea((ViewGroup) v);
                     else detectStock(v, n);
@@ -122,66 +126,8 @@ final class KeyguardHooks {
             }
         });
 
-        // 3) Lock screen notifications
-        try {
-            Class<?> c = XposedHelpers.findClassIfExists(
-                    "com.android.systemui.statusbar.NotificationLockscreenUserManagerImpl", cl);
-            if (c != null) {
-                XposedBridge.hookAllMethods(c, "shouldShowOnKeyguard", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam p) {
-                        if (cfg.hideNotifs) p.setResult(Boolean.FALSE);
-                    }
-                });
-            } else {
-                dlog("NotificationLockscreenUserManagerImpl not found (notification toggle won't work)");
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(t);
-        }
-
-        // 5) Optional cap on how many notifications the lock screen shows
-        try {
-            Class<?> npvc = XposedHelpers.findClassIfExists(
-                    "com.android.systemui.statusbar.phone.NotificationPanelViewController", cl);
-            if (npvc != null) {
-                java.util.Set<XC_MethodHook.Unhook> hs = XposedBridge.hookAllMethods(npvc, "computeMaxKeyguardNotifications",
-                        new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam p) {
-                                int max = cfg.notifMax;
-                                Object r = p.getResult();
-                                if (max > 0 && r instanceof Integer && (Integer) r > max) p.setResult(max);
-                            }
-                        });
-                if (hs.isEmpty()) dlog("computeMaxKeyguardNotifications not found (max notifications won't work)");
-            } else {
-                dlog("NotificationPanelViewController not found (max notifications won't work)");
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(t);
-        }
-
-        // 6) Notification card background: re-apply our colour whenever SystemUI re-tints a card
-        try {
-            Class<?> nbv = XposedHelpers.findClassIfExists(
-                    "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl);
-            if (nbv != null) {
-                XC_MethodHook bg = new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam p) {
-                        if (p.thisObject instanceof View) applyNotifBg((View) p.thisObject);
-                    }
-                };
-                java.util.Set<XC_MethodHook.Unhook> hs = XposedBridge.hookAllMethods(nbv, "setTint", bg);
-                XposedBridge.hookAllMethods(nbv, "setCustomBackground", bg);
-                if (hs.isEmpty()) dlog("NotificationBackgroundView.setTint not found (the background option won't work)");
-            } else {
-                dlog("NotificationBackgroundView not found (the background option won't work)");
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(t);
-        }
+        // 3) notification hooks (hide on lock screen, max shown); retried with SystemUI's own class loader on the first view
+        installNotifHooks(cl, false);
 
         // 4) Widget taps on the lock screen: dismiss keyguard then launch
         try {
@@ -232,6 +178,7 @@ final class KeyguardHooks {
 
     private static void detectStock(View v, String cls) {
         if (cls.endsWith(".NotificationBackgroundView")) { // notification cards: see applyNotifBg
+            hookBgClass(v.getClass());
             applyNotifBg(v);
             return;
         }
@@ -531,6 +478,96 @@ final class KeyguardHooks {
         } catch (Throwable ignored) { }
     }
 
+    // ---------------- notification hooks that need SystemUI's own classes ----------------
+    private static boolean lateDone, hideHooked, maxHooked;
+    private static final java.util.Set<String> hookedBg = new java.util.HashSet<>();
+
+    private static void installNotifHooks(ClassLoader cl, boolean last) {
+        if (cl == null) return;
+        if (!hideHooked) {
+            for (String name : new String[]{"com.android.systemui.statusbar.NotificationLockscreenUserManagerImpl",
+                    "com.android.systemui.statusbar.NotificationLockscreenUserManager"}) {
+                try {
+                    Class<?> c = XposedHelpers.findClassIfExists(name, cl);
+                    if (c == null) continue;
+                    java.util.Set<XC_MethodHook.Unhook> hs = XposedBridge.hookAllMethods(c, "shouldShowOnKeyguard", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam p) {
+                            if (cfg.hideNotifs) p.setResult(Boolean.FALSE);
+                        }
+                    });
+                    if (!hs.isEmpty()) { hideHooked = true; break; }
+                } catch (Throwable t) {
+                    XposedBridge.log(t);
+                }
+            }
+            if (!hideHooked && last) dlog("shouldShowOnKeyguard not found (the notification hide toggle won't work)");
+        }
+        if (!maxHooked) {
+            for (String name : new String[]{"com.android.systemui.statusbar.phone.NotificationPanelViewController",
+                    "com.android.systemui.statusbar.phone.NotificationPanelView"}) {
+                try {
+                    Class<?> c = XposedHelpers.findClassIfExists(name, cl);
+                    if (c == null) continue;
+                    java.util.Set<XC_MethodHook.Unhook> hs = XposedBridge.hookAllMethods(c, "computeMaxKeyguardNotifications",
+                            new XC_MethodHook() {
+                                @Override
+                                protected void afterHookedMethod(MethodHookParam p) {
+                                    int max = cfg.notifMax;
+                                    Object r = p.getResult();
+                                    if (max > 0 && r instanceof Integer && (Integer) r > max) p.setResult(max);
+                                }
+                            });
+                    if (!hs.isEmpty()) { maxHooked = true; break; }
+                } catch (Throwable t) {
+                    XposedBridge.log(t);
+                }
+            }
+            if (!maxHooked && last) dlog("computeMaxKeyguardNotifications not found (max notifications won't work)");
+        }
+    }
+
+    /** Hooks the card class SystemUI actually uses (found from a live view, so no guessing of package names). */
+    private static void hookBgClass(Class<?> k) {
+        synchronized (hookedBg) { if (!hookedBg.add(k.getName())) return; }
+        try {
+            XC_MethodHook after = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    if (p.thisObject instanceof View) applyNotifBg((View) p.thisObject);
+                }
+            };
+            XC_MethodHook draw = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    if (p.thisObject instanceof View) enforceNotifBg((View) p.thisObject);
+                }
+            };
+            int n = XposedBridge.hookAllMethods(k, "setTint", after).size()
+                    + XposedBridge.hookAllMethods(k, "setCustomBackground", after).size();
+            int dr = XposedBridge.hookAllMethods(k, "onDraw", draw).size();
+            dlog("notification card hooks on " + k.getName() + " (setTint/setCustomBackground: " + n + ", onDraw: " + dr + ")");
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
+    }
+
+    /** Called right before a card is drawn: keeps our colour even if SystemUI re-tinted it in between. Never invalidates. */
+    private static void enforceNotifBg(View v) {
+        try {
+            Config c = cfg;
+            if (!c.notifBg || !lockShown || bgField == null) return;
+            Object o = bgField.get(v);
+            if (!(o instanceof android.graphics.drawable.Drawable)) return;
+            android.graphics.drawable.Drawable d = (android.graphics.drawable.Drawable) o;
+            List<android.graphics.drawable.Drawable> shapes = new ArrayList<>();
+            shapeLayers(d, shapes, 0);
+            if (shapes.isEmpty()) return;
+            d.clearColorFilter();
+            for (int i = 0; i < shapes.size(); i++) setShapeColor(shapes.get(i), i == 0 ? c.notifBgColor : 0);
+        } catch (Throwable ignored) { }
+    }
+
     // ---------------- notification card background ----------------
     private static final Map<View, Boolean> bgViews = Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
     private static volatile boolean lockShown;
@@ -570,8 +607,15 @@ final class KeyguardHooks {
                     ? (Object) ((android.graphics.drawable.GradientDrawable) d).getColor()
                     : (Object) Integer.valueOf(((android.graphics.drawable.ColorDrawable) d).getColor()));
         }
-        if (d instanceof android.graphics.drawable.GradientDrawable) ((android.graphics.drawable.GradientDrawable) d).setColor(argb);
-        else ((android.graphics.drawable.ColorDrawable) d).setColor(argb);
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            android.graphics.drawable.GradientDrawable g = (android.graphics.drawable.GradientDrawable) d;
+            android.content.res.ColorStateList cs = g.getColor();
+            if (cs != null && cs.getDefaultColor() == argb) return;
+            g.setColor(argb);
+        } else {
+            android.graphics.drawable.ColorDrawable cd = (android.graphics.drawable.ColorDrawable) d;
+            if (cd.getColor() != argb) cd.setColor(argb);
+        }
     }
 
     private static void restoreShape(android.graphics.drawable.Drawable d) {
