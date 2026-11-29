@@ -17,7 +17,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-/** Module-side storage. Layout is written by the editor; runtime ids are written by SystemUI via the provider. */
+/**
+ * Module-side storage. There are two layouts, portrait ("layout") and landscape ("layout_land").
+ * A widget (identified by its uid) can be in both: it is then the same hosted widget, placed twice.
+ * Runtime ids and the on/off state of widgets are stored per uid, shared by both layouts.
+ */
 public final class ConfigStore {
     private static final String PREFS = "lockeditor";
 
@@ -35,27 +39,93 @@ public final class ConfigStore {
         }
     }
 
-    public static synchronized Config load(Context c) {
-        Config cfg = Config.fromJson(prefs(c).getString("layout", null));
-        JSONObject rt = runtime(c);
+    private static JSONObject states(Context c) {
+        try {
+            return new JSONObject(prefs(c).getString("states", "{}"));
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
+    }
+
+    public static synchronized Config load(Context c) { return load(c, false); }
+
+    public static synchronized Config load(Context c, boolean land) {
+        String s = prefs(c).getString(land ? "layout_land" : "layout", null);
+        Config cfg = Config.fromJson(s);
+        if (land) {
+            if (s == null) { cfg.rows = 4; cfg.cols = 8; } // sensible start for a landscape screen
+            cfg.copySharedFrom(Config.fromJson(prefs(c).getString("layout", null)));
+        }
+        JSONObject rt = runtime(c), st = states(c);
         for (Config.Widget w : cfg.widgets) {
             JSONObject r = rt.optJSONObject(w.uid);
             if (r != null) {
                 w.id = r.optInt("id", -1);
                 w.configured = r.optBoolean("configured");
             }
+            w.enabled = st.optBoolean(w.uid, true);
         }
         return cfg;
     }
 
-    public static synchronized void saveLayout(Context c, Config cfg) {
-        prefs(c).edit().putString("layout", cfg.toJson(false).toString()).apply();
-        pruneSnaps(c, cfg);
+    /** True once a landscape layout has been saved; until then the lock screen uses the portrait layout in landscape too. */
+    public static synchronized boolean hasLand(Context c) { return prefs(c).contains("layout_land"); }
+
+    public static synchronized void saveLayout(Context c, Config cfg) { saveLayout(c, cfg, false); }
+
+    public static synchronized void saveLayout(Context c, Config cfg, boolean land) {
+        prefs(c).edit().putString(land ? "layout_land" : "layout", cfg.toJson(false).toString()).apply();
+        Set<String> live = uids(cfg);
+        live.addAll(uids(load(c, !land)));
+        pruneSnaps(c, live);
+        pruneStates(c, live);
         notifyChanged(c);
+    }
+
+    private static Set<String> uids(Config cfg) {
+        Set<String> s = new HashSet<>();
+        for (Config.Widget w : cfg.widgets) s.add(w.uid);
+        return s;
+    }
+
+    /** Every widget of either layout, each uid once (portrait entry first). */
+    public static synchronized List<Config.Widget> allWidgets(Context c) {
+        List<Config.Widget> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Config.Widget w : load(c, false).widgets) if (seen.add(w.uid)) out.add(w);
+        for (Config.Widget w : load(c, true).widgets) if (seen.add(w.uid)) out.add(w);
+        return out;
     }
 
     public static void notifyChanged(Context c) {
         c.getContentResolver().notifyChange(Uri.parse(Config.URI), null);
+    }
+
+    // ---- widget on/off (Tasker, editor) ----
+    public static synchronized boolean isEnabled(Context c, String uid) {
+        return states(c).optBoolean(uid, true);
+    }
+
+    /** Stores the state only; call notifyChanged() afterwards. */
+    public static synchronized void setEnabled(Context c, String uid, boolean on) {
+        if (uid == null) return;
+        JSONObject st = states(c);
+        try {
+            if (on) st.remove(uid); else st.put(uid, false);
+        } catch (JSONException e) {
+            return;
+        }
+        prefs(c).edit().putString("states", st.toString()).apply();
+    }
+
+    private static void pruneStates(Context c, Set<String> live) {
+        JSONObject st = states(c);
+        List<String> dead = new ArrayList<>();
+        Iterator<String> it = st.keys();
+        while (it.hasNext()) { String k = it.next(); if (!live.contains(k)) dead.add(k); }
+        if (dead.isEmpty()) return;
+        for (String k : dead) st.remove(k);
+        prefs(c).edit().putString("states", st.toString()).apply();
     }
 
     public static synchronized void setRuntime(Context c, String uid, int id, boolean configured) {
@@ -70,11 +140,11 @@ public final class ConfigStore {
         prefs(c).edit().putString("runtime", rt.toString()).apply();
     }
 
-    /** Ids of widgets that were removed in the editor; SystemUI frees them. */
-    public static synchronized List<Integer> popOrphans(Context c, Config cfg) {
+    /** Ids of widgets that are in no layout any more; SystemUI frees them. */
+    public static synchronized List<Integer> popOrphans(Context c, Config... cfgs) {
         JSONObject rt = runtime(c);
         Set<String> live = new HashSet<>();
-        for (Config.Widget w : cfg.widgets) live.add(w.uid);
+        for (Config cfg : cfgs) live.addAll(uids(cfg));
         List<Integer> ids = new ArrayList<>();
         List<String> dead = new ArrayList<>();
         Iterator<String> it = rt.keys();
@@ -107,12 +177,12 @@ public final class ConfigStore {
         c.getContentResolver().notifyChange(Uri.parse(Config.URI_SNAP_DONE), null);
     }
 
-    private static void pruneSnaps(Context c, Config cfg) {
+    private static void pruneSnaps(Context c, Set<String> live) {
         File[] fs = snapDir(c).listFiles();
         if (fs == null) return;
-        Set<String> live = new HashSet<>();
-        for (Config.Widget w : cfg.widgets) live.add(w.uid + ".png");
-        for (File f : fs) if (!live.contains(f.getName())) f.delete();
+        Set<String> names = new HashSet<>();
+        for (String u : live) names.add(u + ".png");
+        for (File f : fs) if (!names.contains(f.getName())) f.delete();
     }
 
     // ---- status flags reported by the SystemUI hook (shown in the Setup check) ----

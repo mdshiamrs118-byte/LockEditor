@@ -26,7 +26,9 @@ import java.util.Map;
 import java.util.function.IntConsumer;
 
 public class MainActivity extends BaseActivity implements GridEditorView.Host {
-    private Config cfg;
+    private Config cfg;          // the layout being edited: portrait or landscape
+    private Config cfgP, cfgL;   // both layouts; the hide-stock switches always live in cfgP
+    private boolean land;
     private Limits lim;
     private GridEditorView preview;
     private SnapSync snaps;
@@ -40,7 +42,8 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        cfg = ConfigStore.load(this);
+        land = getSharedPreferences("lockeditor_ui", MODE_PRIVATE).getBoolean("editLand", false);
+        loadConfigs();
         lim = Limits.load(this);
         for (AppWidgetProviderInfo i : AppWidgetManager.getInstance(this).getInstalledProviders())
             infos.put(i.provider.flattenToString(), i);
@@ -52,7 +55,7 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
     protected void onResume() {
         super.onResume();
         if (built) { // widgets may have changed in the editor, or a backup was restored
-            cfg = ConfigStore.load(this);
+            loadConfigs();
             preview.setConfig(cfg);
             refreshInfo();
         }
@@ -67,8 +70,15 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
         super.onPause();
     }
 
+    private void loadConfigs() {
+        cfgP = ConfigStore.load(this);
+        cfgL = ConfigStore.load(this, true);
+        cfg = land ? cfgL : cfgP;
+    }
+
     private void save() {
-        ConfigStore.saveLayout(this, cfg);
+        ConfigStore.saveLayout(this, cfgP, false);
+        if (land) ConfigStore.saveLayout(this, cfgL, true); // only once the landscape layout is being edited
         if (preview != null) preview.invalidate();
         refreshInfo();
     }
@@ -85,6 +95,25 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
     }
 
     // ---------- building blocks ----------
+    private void openEditor() {
+        startActivity(new Intent(this, EditorActivity.class).putExtra("land", land));
+    }
+
+    /** One half of the portrait / landscape switch above the preview. */
+    private TextView segment(String label, boolean selected) {
+        TextView t = text(label, 12, selected ? Color.WHITE : ui.txt, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(rounded(selected ? ui.acc : ui.track, 17));
+        t.setOnClickListener(v -> {
+            boolean wantLand = label.equals("Landscape");
+            if (wantLand == land) return;
+            getSharedPreferences("lockeditor_ui", MODE_PRIVATE).edit().putBoolean("editLand", wantLand).apply();
+            land = wantLand;
+            recreate();
+        });
+        return t;
+    }
+
     private LinearLayout actionCard(String title, String sub, View.OnClickListener l) {
         LinearLayout c = card(null);
         c.setPadding(dp(CARD_PAD), dp(12), dp(CARD_PAD), dp(12));
@@ -199,37 +228,45 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
         getWindowManager().getDefaultDisplay().getRealMetrics(real);
         int colW = (getResources().getDisplayMetrics().widthPixels - 2 * dp(PAD) - dp(GAP)) / 2;
         int innerW = colW - 2 * dp(CARD_PAD);
-        int innerH = Math.round(innerW * (real.heightPixels / (float) Math.max(1, real.widthPixels)));
+        float aspect = Math.max(real.widthPixels, real.heightPixels) / (float) Math.max(1, Math.min(real.widthPixels, real.heightPixels));
+        int innerH = Math.round(land ? innerW / aspect : innerW * aspect);
         preview = new GridEditorView(this);
         preview.setHost(this);
         preview.setLight(!ui.dark);
         preview.setInteractive(false);
         preview.setMarginDp(0);
         preview.setCornerDp(16);
+        preview.setLandscape(land);
         preview.setConfig(cfg);
+        LinearLayout seg = new LinearLayout(this);
+        seg.addView(segment("Portrait", !land), new LinearLayout.LayoutParams(0, dp(34), 1f));
+        seg.addView(segment("Landscape", land), new LinearLayout.LayoutParams(0, dp(34), 1f));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.bottomMargin = dp(8);
+        pc.addView(seg, slp);
         FrameLayout wrap = new FrameLayout(this); // preview does not consume touches, so the wrapper gets the tap
         wrap.addView(preview, new FrameLayout.LayoutParams(-1, -1));
-        wrap.setOnClickListener(v -> startActivity(new Intent(this, EditorActivity.class)));
+        wrap.setOnClickListener(v -> openEditor());
         pc.addView(wrap, new LinearLayout.LayoutParams(innerW, innerH));
         widgetInfo = text("", 12, ui.sub, false);
         widgetInfo.setGravity(Gravity.CENTER);
         widgetInfo.setPadding(0, dp(8), 0, dp(8));
         pc.addView(widgetInfo, new LinearLayout.LayoutParams(-1, -2));
-        TextView edit = button("Edit layout", true, v -> startActivity(new Intent(this, EditorActivity.class)));
+        TextView edit = button("Edit layout", true, v -> openEditor());
         edit.setTextSize(14);
         pc.addView(edit, new LinearLayout.LayoutParams(-1, dp(44)));
         put(left, pc);
 
         // ---- left bottom: hide stock elements ----
         LinearLayout hc = card("Hide stock");
-        hc.addView(switchRow("Clock", cfg.hideClock, v -> { cfg.hideClock = v; save(); }));
-        hc.addView(switchRow("Date", cfg.hideDate, v -> { cfg.hideDate = v; save(); }));
-        hc.addView(switchRow("Notifications", cfg.hideNotifs, v -> { cfg.hideNotifs = v; save(); }));
-        hc.addView(switchRow("Shortcuts", cfg.hideShortcuts, v -> { cfg.hideShortcuts = v; save(); }));
-        hc.addView(switchRow("Lock icon", cfg.hideLockIcon, v -> { cfg.hideLockIcon = v; save(); }));
-        hc.addView(switchRow("Hints", cfg.hideHints, v -> { cfg.hideHints = v; save(); }));
-        hc.addView(switchRow("Carrier name", cfg.hideCarrier, v -> { cfg.hideCarrier = v; save(); }));
-        hc.addView(switchRow("Status bar", cfg.hideStatusBar, v -> { cfg.hideStatusBar = v; save(); }));
+        hc.addView(switchRow("Clock", cfgP.hideClock, v -> { cfgP.hideClock = v; save(); }));
+        hc.addView(switchRow("Date", cfgP.hideDate, v -> { cfgP.hideDate = v; save(); }));
+        hc.addView(switchRow("Notifications", cfgP.hideNotifs, v -> { cfgP.hideNotifs = v; save(); }));
+        hc.addView(switchRow("Shortcuts", cfgP.hideShortcuts, v -> { cfgP.hideShortcuts = v; save(); }));
+        hc.addView(switchRow("Lock icon", cfgP.hideLockIcon, v -> { cfgP.hideLockIcon = v; save(); }));
+        hc.addView(switchRow("Hints", cfgP.hideHints, v -> { cfgP.hideHints = v; save(); }));
+        hc.addView(switchRow("Carrier name", cfgP.hideCarrier, v -> { cfgP.hideCarrier = v; save(); }));
+        hc.addView(switchRow("Status bar", cfgP.hideStatusBar, v -> { cfgP.hideStatusBar = v; save(); }));
         put(left, hc);
 
         // ---- right top: grid and area ----
@@ -262,8 +299,9 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
         // ---- right bottom: tools ----
         LinearLayout tc = card("Tools");
         tc.addView(tapRow("Status log", v -> showLog()));
-        tc.addView(switchRow("Debug marker", cfg.debug, v -> { cfg.debug = v; save(); }));
+        tc.addView(switchRow("Debug marker", cfgP.debug, v -> { cfgP.debug = v; save(); }));
         tc.addView(tapRow("Theme: " + themeName(Ui.mode(this)), v -> showTheme()));
+        tc.addView(tapRow("Tasker & intents", v -> showExternal()));
         tc.addView(tapRow("Restart SystemUI", v -> runRoot("killall com.android.systemui", "Restarting SystemUI")));
         tc.addView(tapRow("Grant widget access", v -> runRoot("cmd appwidget grantbind --package com.android.systemui", "Done")));
         tc.addView(tapRow("Advanced", v -> showAdvanced()));
@@ -279,6 +317,32 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
 
     private static String themeName(int m) {
         return m == Ui.LIGHT ? "Light" : m == Ui.DARK ? "Dark" : "System";
+    }
+
+    private void showExternal() {
+        String help = "Tasker plugin: Action > Plugin > Lock Editor. Choose to turn a widget on, off or toggle it, "
+                + "or to switch to a saved layout (a backup). Widgets are found by the name you give them in the editor "
+                + "(Rename), by their label, or by \"all\".\n\n"
+                + "Without the plugin, use Action > System > Send Intent:\n"
+                + "Action: com.lockeditor.rs118.action.WIDGET\n"
+                + "Package: com.lockeditor.rs118\n"
+                + "Target: Broadcast Receiver\n"
+                + "Extra: widget:Clock\n"
+                + "Extra: state:off   (on / off / toggle)\n\n"
+                + "Layouts: Action com.lockeditor.rs118.action.LAYOUT, Extra layout:<backup name>.\n\n"
+                + "Open Lock Editor once after installing so Android lets it receive these.";
+        TextView t = text(help, 12, ui.txt, false);
+        t.setTextIsSelectable(true);
+        t.setPadding(dp(20), dp(8), dp(20), dp(8));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(t);
+        View sw = switchRow("Allow external control", ExternalControl.allowed(this), on -> ExternalControl.setAllowed(this, on));
+        sw.setPadding(dp(20), 0, dp(20), 0);
+        box.addView(sw);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        dialog().setTitle("Tasker & intents").setView(sv).setPositiveButton("Close", null).show();
     }
 
     private void showTheme() {
@@ -369,7 +433,7 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
             cfg.insetTop = lim.clamp(Limits.ITOP, cfg.insetTop);
             cfg.insetBottom = lim.clamp(Limits.IBOT, cfg.insetBottom);
             cfg.clamp();
-            ConfigStore.saveLayout(this, cfg);
+            save();
             dlg.dismiss();
             recreate();
         });

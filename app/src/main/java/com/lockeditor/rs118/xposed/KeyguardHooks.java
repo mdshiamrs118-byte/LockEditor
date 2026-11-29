@@ -39,7 +39,9 @@ final class KeyguardHooks {
     private static final List<String> pendingLog = new ArrayList<>();
     private static volatile Context logCtx;
 
-    static volatile Config cfg = new Config();
+    static volatile Config cfg = new Config();      // the layout that matches the screen orientation
+    static volatile Config cfgPort = new Config();
+    static volatile Config cfgLand;                  // null until a landscape layout exists
     static volatile LockWidgetLayer layer;
     private static WeakReference<ViewTreeObserver.OnPreDrawListener> lastListener = new WeakReference<>(null);
     private static WeakReference<View> lastListenerView = new WeakReference<>(null);
@@ -326,6 +328,27 @@ final class KeyguardHooks {
     private static String lastNotifFlag = "", lastNotifRect = "";
     private static long lastNotifReport;
 
+    private static Boolean notifLandSeen;
+    private static boolean notifLand;
+    private static long captureAfter;
+
+    /** After a rotation the stock list has other bounds: undo our changes and capture them again once laid out. */
+    private static void checkOrientation(View n) {
+        boolean land = n.getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        if (notifLandSeen != null && notifLandSeen != land) {
+            restoreLayout(n);
+            resetTransform(n);
+            defRect = null;
+            origLp = null;
+            lpChanged = false;
+            lastNotifRect = "";
+            captureAfter = SystemClock.uptimeMillis() + 800;
+        }
+        notifLandSeen = land;
+        notifLand = land;
+    }
+
     private static View findNotif(View anchor) {
         View n = notifRef.get();
         if (n != null && n.isAttachedToWindow()) return n;
@@ -354,7 +377,7 @@ final class KeyguardHooks {
 
     /** Remembers where the stock list sits (and its layout params) before we touch it. */
     private static void captureDefault(View n) {
-        if (defRect != null || lpChanged) return;
+        if (defRect != null || lpChanged || SystemClock.uptimeMillis() < captureAfter) return;
         if (n.getWidth() <= 0 || n.getHeight() <= 0) return;
         float px = 0, py = 0;
         android.view.ViewParent p = n.getParent();
@@ -432,6 +455,7 @@ final class KeyguardHooks {
         if (!want && !notifApplied && !lpChanged) return;
         View n = findNotif(statusView);
         if (n == null) return;
+        checkOrientation(n);
         captureDefault(n);
         float d = n.getResources().getDisplayMetrics().density;
         boolean reflow = c.notifMode == 1;
@@ -469,6 +493,7 @@ final class KeyguardHooks {
         try {
             View n = findNotif(anchor);
             if (n == null) return;
+            checkOrientation(n);
             captureDefault(n);
             float[] r = defRect;
             if (r == null) return;
@@ -476,9 +501,22 @@ final class KeyguardHooks {
                     + Math.round(r[3]) + "," + Math.round(r[4]) + "," + Math.round(r[5]);
             if (!v.equals(lastNotifRect)) {
                 lastNotifRect = v;
-                flag("notifrect", v);
+                flag(notifLand ? "notifrect_land" : "notifrect", v);
             }
         } catch (Throwable ignored) { }
+    }
+
+    // ---------------- portrait / landscape ----------------
+    static void pickActive(Context c) {
+        boolean land = c.getResources().getConfiguration().orientation
+                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        Config l = cfgLand;
+        cfg = land && l != null ? l : cfgPort;
+    }
+
+    static void onOrientationChanged(Context c) {
+        pickActive(c);
+        applyHidden();
     }
 
     // ---------------- hide logic ----------------
@@ -553,12 +591,16 @@ final class KeyguardHooks {
                         return;
                     }
                     final Config n = Config.fromJson(b.getString("json"));
+                    String jl = b.getString("jsonLand");
+                    final Config nl = jl == null ? null : Config.fromJson(jl);
                     MAIN.post(new Runnable() {
                         @Override public void run() {
-                            cfg = n;
+                            cfgPort = n;
+                            cfgLand = nl;
+                            pickActive(ctx);
                             applyHidden();
                             LockWidgetLayer l = layer;
-                            if (l != null) l.update(n);
+                            if (l != null) l.update(n, nl);
                         }
                     });
                 } catch (Throwable t) {

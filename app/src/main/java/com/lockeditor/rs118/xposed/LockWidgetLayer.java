@@ -8,12 +8,14 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentSender;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -28,16 +30,18 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.XposedBridge;
 
-/** Hosts AppWidgets inside SystemUI and lays them out on the user's grid. */
+/**
+ * Hosts AppWidgets inside SystemUI and lays them out on the user's grid.
+ * A widget is hosted once (per uid) and can be placed in the portrait layout, the landscape layout, or both.
+ */
 final class LockWidgetLayer {
     static final int HOST_ID = 0x4C4B21;
     private static final Uri URI = Uri.parse(Config.URI);
@@ -49,13 +53,27 @@ final class LockWidgetLayer {
     private final Map<String, Entry> entries = new HashMap<>();
     private final Map<String, Integer> lastHash = new HashMap<>();
     private final Runnable snapRun = new Runnable() { @Override public void run() { snapshot(); } };
-    private boolean lastShown;
+    private Config port, land;
+    private boolean lastShown, activeLand;
 
     private static final class Entry {
         final String uid;
         final int id;
         final AppWidgetHostView view;
         Entry(String uid, int id, AppWidgetHostView view) { this.uid = uid; this.id = id; this.view = view; }
+    }
+
+    /** Where a hosted widget sits: its place in one layout, and whether that layout is the one on screen. */
+    static final class Place {
+        final Config.Widget w;
+        final Config cfg;
+        final boolean active, land;
+        Place(Config.Widget w, Config cfg, boolean active, boolean land) {
+            this.w = w;
+            this.cfg = cfg;
+            this.active = active;
+            this.land = land;
+        }
     }
 
     LockWidgetLayer(Context viewCtx) {
@@ -73,6 +91,10 @@ final class LockWidgetLayer {
             KeyguardHooks.dlog("host.startListening failed: " + t);
             KeyguardHooks.flag("host", "failed: " + t);
         }
+    }
+
+    private boolean isLandscape() {
+        return overlay.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
     }
 
     /** Adds the overlay next to the keyguard status view (same parent, drawn on top). */
@@ -101,6 +123,11 @@ final class LockWidgetLayer {
         if (overlay.getVisibility() != vis) overlay.setVisibility(vis);
         if (overlay.getAlpha() != a) overlay.setAlpha(a);
         boolean shown = vis == View.VISIBLE && a > 0.05f;
+        if (port != null && (isLandscape() && land != null) != activeLand) { // the screen rotated
+            KeyguardHooks.onOrientationChanged(sv.getContext());
+            applyActive();
+            scheduleSnapshot(1000);
+        }
         KeyguardHooks.applyNotifTransform(sv, shown);
         KeyguardHooks.reportNotifBounds(sv);
         if (shown != lastShown) {
@@ -127,18 +154,23 @@ final class LockWidgetLayer {
         return null;
     }
 
-    void update(Config c) {
-        KeyguardHooks.dlog("config loaded: " + c.widgets.size() + " widget(s), grid " + c.rows + "x" + c.cols);
-        overlay.setConfig(c);
-        for (int oid : c.orphans) {
+    /** New config from the app. land is null while no landscape layout exists (portrait is used for both). */
+    void update(Config p, Config l) {
+        port = p;
+        land = l;
+        KeyguardHooks.dlog("config loaded: " + p.widgets.size() + " portrait + " + (l == null ? 0 : l.widgets.size())
+                + " landscape widget(s), grid " + p.rows + "x" + p.cols);
+        for (int oid : p.orphans) {
             try { host.deleteAppWidgetId(oid); } catch (Throwable ignored) { }
         }
-        Set<String> want = new HashSet<>();
-        for (Config.Widget w : c.widgets) want.add(w.uid);
+        // one hosted widget per uid, whichever layout(s) it is in
+        Map<String, Config.Widget> union = new LinkedHashMap<>();
+        for (Config.Widget w : p.widgets) union.put(w.uid, w);
+        if (l != null) for (Config.Widget w : l.widgets) if (!union.containsKey(w.uid)) union.put(w.uid, w);
 
         for (Iterator<Map.Entry<String, Entry>> it = entries.entrySet().iterator(); it.hasNext(); ) {
             Entry e = it.next().getValue();
-            if (!want.contains(e.uid)) {
+            if (!union.containsKey(e.uid)) {
                 overlay.removeView(e.view);
                 try { host.deleteAppWidgetId(e.id); } catch (Throwable ignored) { }
                 synchronized (lastHash) { lastHash.remove(e.uid); }
@@ -146,10 +178,9 @@ final class LockWidgetLayer {
             }
         }
 
-        for (Config.Widget w : c.widgets) {
+        for (Config.Widget w : union.values()) {
             Entry e = entries.get(w.uid);
             if (e != null) {
-                e.view.setTag(w);
                 w.id = e.id;
                 AppWidgetProviderInfo ci = findInfo(w.provider);
                 if (ci != null && ci.configure != null && !w.configured) {
@@ -190,20 +221,46 @@ final class LockWidgetLayer {
                 w.id = id;
 
                 AppWidgetHostView hv = host.createView(ctx, id, info);
-                hv.setTag(w);
                 overlay.addView(hv);
                 entries.put(w.uid, new Entry(w.uid, id, hv));
                 KeyguardHooks.flag("bind", "ok");
-                KeyguardHooks.dlog("widget view created (id " + id + ", cell " + w.col + "," + w.row + " span " + w.colSpan + "x" + w.rowSpan + ")");
+                KeyguardHooks.dlog("widget view created (id " + id + ")");
 
                 if (needCfg) launchConfigure(info, id);
             } catch (Throwable t) {
                 KeyguardHooks.dlog("widget setup failed: " + t);
             }
         }
-        applyOrder(c);
-        overlay.requestLayout();
+        applyActive();
         scheduleSnapshot(1500);
+    }
+
+    /** Places every hosted widget according to the layout that matches the screen orientation. */
+    void applyActive() {
+        if (port == null) return;
+        boolean isLand = isLandscape() && land != null;
+        activeLand = isLand;
+        Config act = isLand ? land : port;
+        Config oth = isLand ? port : land;
+        overlay.setConfig(act);
+        Map<String, Config.Widget> actW = new HashMap<>(), othW = new HashMap<>();
+        for (Config.Widget w : act.widgets) actW.put(w.uid, w);
+        if (oth != null) for (Config.Widget w : oth.widgets) othW.put(w.uid, w);
+        for (Entry e : entries.values()) {
+            Config.Widget aw = actW.get(e.uid);
+            Place pl;
+            if (aw != null) pl = new Place(aw, act, true, isLand);
+            else {
+                Config.Widget ow = othW.get(e.uid);
+                if (ow == null || oth == null) continue;
+                pl = new Place(ow, oth, false, !isLand);
+            }
+            e.view.setTag(pl);
+            int v = pl.active && pl.w.enabled ? View.VISIBLE : View.GONE;
+            if (e.view.getVisibility() != v) e.view.setVisibility(v);
+        }
+        applyOrder(act);
+        overlay.requestLayout();
     }
 
     /** Makes the overlay's child order match the layer order from the editor (last widget = on top). */
@@ -252,6 +309,7 @@ final class LockWidgetLayer {
                 KeyguardHooks.dlog("snapshot failed: " + t);
             }
         }
+        overlay.requestLayout(); // widgets of the other layout were laid out for their own geometry: put everything back
         if (shots.isEmpty()) return;
         KeyguardHooks.IO.execute(new Runnable() {
             @Override public void run() {
@@ -331,7 +389,7 @@ final class LockWidgetLayer {
         });
     }
 
-    /** Full-size layer; children are placed on the rows x cols grid taken from their Widget tag. */
+    /** Full-size layer; visible children are placed on the rows x cols grid of the active layout. */
     static final class Overlay extends FrameLayout {
         private Config cfg;
         private boolean loggedLayout;
@@ -352,9 +410,11 @@ final class LockWidgetLayer {
         }
 
         private Rect cell(View c, int iw, int ih) {
-            if (cfg == null || !(c.getTag() instanceof Config.Widget)) return null;
-            Config.Widget w = (Config.Widget) c.getTag();
-            float cw = iw / (float) cfg.cols, ch = ih / (float) cfg.rows;
+            Object t = c.getTag();
+            if (!(t instanceof Place)) return null;
+            Place p = (Place) t;
+            Config.Widget w = p.w;
+            float cw = iw / (float) p.cfg.cols, ch = ih / (float) p.cfg.rows;
             return new Rect(Math.round(w.col * cw), Math.round(w.row * ch),
                     Math.round((w.col + w.colSpan) * cw), Math.round((w.row + w.rowSpan) * ch));
         }
@@ -366,6 +426,7 @@ final class LockWidgetLayer {
             int iw = w - getPaddingLeft() - getPaddingRight(), ih = h - getPaddingTop() - getPaddingBottom();
             for (int i = 0; i < getChildCount(); i++) {
                 View c = getChildAt(i);
+                if (c.getVisibility() == GONE) continue;
                 Rect r = cell(c, iw, ih);
                 if (r == null) continue;
                 c.measure(MeasureSpec.makeMeasureSpec(Math.max(0, r.width()), MeasureSpec.EXACTLY),
@@ -386,22 +447,26 @@ final class LockWidgetLayer {
             }
         }
 
-        /** Lays a child out in its grid cell even while the layer is hidden (needed for snapshots). */
+        /**
+         * Lays a child out in its grid cell even while it is hidden or belongs to the other layout
+         * (needed for snapshots). Only the layout that is on screen tells the widget its size.
+         */
         boolean forceLayout(View c) {
-            int ow = getWidth(), oh = getHeight();
-            if (ow <= 0 || oh <= 0) {
-                android.util.DisplayMetrics m = getResources().getDisplayMetrics();
-                ow = m.widthPixels;
-                oh = m.heightPixels;
-            }
-            int pl = getPaddingLeft(), pt = getPaddingTop();
-            Rect rc = cell(c, ow - pl - getPaddingRight(), oh - pt - getPaddingBottom());
+            Object t = c.getTag();
+            if (!(t instanceof Place)) return false;
+            Place p = (Place) t;
+            DisplayMetrics m = getResources().getDisplayMetrics();
+            int lo = Math.min(m.widthPixels, m.heightPixels), hi = Math.max(m.widthPixels, m.heightPixels);
+            int ow = p.land ? hi : lo, oh = p.land ? lo : hi;
+            if (p.active && getWidth() > 0 && getHeight() > 0) { ow = getWidth(); oh = getHeight(); }
+            int padTop = Math.round(p.cfg.insetTop * m.density), padBottom = Math.round(p.cfg.insetBottom * m.density);
+            Rect rc = cell(c, ow, oh - padTop - padBottom);
             if (rc == null || rc.width() <= 0 || rc.height() <= 0) return false;
             if (c.getWidth() != rc.width() || c.getHeight() != rc.height()) {
                 c.measure(MeasureSpec.makeMeasureSpec(rc.width(), MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(rc.height(), MeasureSpec.EXACTLY));
-                c.layout(pl + rc.left, pt + rc.top, pl + rc.right, pt + rc.bottom);
-                notifySize(c, rc);
+                c.layout(rc.left, padTop + rc.top, rc.right, padTop + rc.bottom);
+                if (p.active) notifySize(c, rc);
             }
             return true;
         }
@@ -416,6 +481,7 @@ final class LockWidgetLayer {
             int iw = r - l - pl - getPaddingRight(), ih = b - t - pt - getPaddingBottom();
             for (int i = 0; i < getChildCount(); i++) {
                 View c = getChildAt(i);
+                if (c.getVisibility() == GONE) continue;
                 Rect rc = cell(c, iw, ih);
                 if (rc == null) { c.layout(0, 0, 0, 0); continue; }
                 c.layout(pl + rc.left, pt + rc.top, pl + rc.right, pt + rc.bottom);

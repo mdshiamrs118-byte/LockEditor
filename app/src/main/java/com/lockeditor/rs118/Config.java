@@ -33,8 +33,10 @@ public class Config {
     public static class Widget {
         public String uid, provider; // provider = ComponentName.flattenToString()
         public float row, col, rowSpan = 1, colSpan = 1; // in grid cells, fractions allowed
+        public String name = "";      // optional custom name (used by Tasker); empty = the widget's own label
         public int id = -1;          // appWidgetId allocated by SystemUI's host (runtime state)
         public boolean configured;   // config activity already launched (runtime state)
+        public boolean enabled = true; // shown on the lock screen (runtime state, switched by Tasker or the editor)
     }
 
     public void clamp() {
@@ -58,6 +60,19 @@ public class Config {
                 if (ok) return new int[]{r, c};
             }
         return new int[]{0, 0};
+    }
+
+    /** The clock/date/... switches are shared by both layouts: they live in the portrait one. */
+    public void copySharedFrom(Config o) {
+        hideClock = o.hideClock;
+        hideDate = o.hideDate;
+        hideNotifs = o.hideNotifs;
+        hideShortcuts = o.hideShortcuts;
+        hideLockIcon = o.hideLockIcon;
+        hideHints = o.hideHints;
+        hideCarrier = o.hideCarrier;
+        hideStatusBar = o.hideStatusBar;
+        debug = o.debug;
     }
 
     /** 1, 2.5, 0.25 ... without trailing zeros. */
@@ -84,10 +99,10 @@ public class Config {
             JSONArray a = new JSONArray();
             for (Widget w : widgets) {
                 JSONObject j = new JSONObject();
-                j.put("uid", w.uid).put("provider", w.provider)
+                j.put("uid", w.uid).put("provider", w.provider).put("name", w.name == null ? "" : w.name)
                         .put("row", r3(w.row)).put("col", r3(w.col))
                         .put("rowSpan", r3(w.rowSpan)).put("colSpan", r3(w.colSpan));
-                if (runtime) j.put("id", w.id).put("configured", w.configured);
+                if (runtime) j.put("id", w.id).put("configured", w.configured).put("enabled", w.enabled);
                 a.put(j);
             }
             o.put("widgets", a);
@@ -128,12 +143,14 @@ public class Config {
                 Widget w = new Widget();
                 w.uid = j.optString("uid");
                 w.provider = j.optString("provider");
+                w.name = j.optString("name", "");
                 w.row = (float) j.optDouble("row", 0);
                 w.col = (float) j.optDouble("col", 0);
                 w.rowSpan = (float) j.optDouble("rowSpan", 1);
                 w.colSpan = (float) j.optDouble("colSpan", 1);
                 w.id = j.optInt("id", -1);
                 w.configured = j.optBoolean("configured");
+                w.enabled = j.optBoolean("enabled", true);
                 c.widgets.add(w);
             }
             JSONArray orph = o.optJSONArray("orphans");

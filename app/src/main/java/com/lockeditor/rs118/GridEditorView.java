@@ -42,7 +42,7 @@ public class GridEditorView extends View {
     private Host host;
     private Config.Widget sel;
     private Bitmap wallpaper;
-    private boolean light, interactive = true, guides = true;
+    private boolean light, interactive = true, guides = true, landscape;
     private float marginDp = 8, cornerDp, snap = 1f; // snap: step in cells, 0 = free
     private int mode;
     private float downX, downY, oRow, oCol, oRs, oCs;
@@ -65,7 +65,15 @@ public class GridEditorView extends View {
             real.heightPixels = 2340;
             real.density = dp;
         }
+        if (real.widthPixels > real.heightPixels) { // keep the portrait dimensions; landscape swaps them
+            int tmp = real.widthPixels;
+            real.widthPixels = real.heightPixels;
+            real.heightPixels = tmp;
+        }
     }
+
+    private float dispW() { return landscape ? real.heightPixels : real.widthPixels; }
+    private float dispH() { return landscape ? real.widthPixels : real.heightPixels; }
 
     public void setHost(Host h) { host = h; }
     public void setConfig(Config c) { cfg = c; sel = null; notifSel = false; invalidate(); }
@@ -76,17 +84,18 @@ public class GridEditorView extends View {
     public void setWallpaper(Bitmap b) { wallpaper = b; invalidate(); }
     public void setSnap(float s) { snap = s; invalidate(); }
     public void setGuides(boolean g) { guides = g; invalidate(); }
+    public void setLandscape(boolean l) { landscape = l; invalidate(); }
     public Config.Widget getSelected() { return sel; }
     public void setSelected(Config.Widget w) { sel = w; if (w != null) notifSel = false; invalidate(); }
 
     private void computeArea() {
         float m = marginDp * dp;
         float aw = Math.max(1, getWidth() - 2 * m), ah = Math.max(1, getHeight() - 2 * m), w, h;
-        float sa = real.widthPixels / (float) Math.max(1, real.heightPixels); // real screen aspect
+        float sa = dispW() / Math.max(1f, dispH()); // real screen aspect
         if (aw / ah > sa) { h = ah; w = h * sa; } else { w = aw; h = w / sa; }
         float l = (getWidth() - w) / 2f, t = (getHeight() - h) / 2f;
         screen.set(l, t, l + w, t + h);
-        float s = w / Math.max(1, real.widthPixels); // preview px per real px
+        float s = w / Math.max(1f, dispW()); // preview px per real px
         float top = screen.top + cfg.insetTop * real.density * s;
         float bottom = screen.bottom - cfg.insetBottom * real.density * s;
         area.set(screen.left, top, screen.right, Math.max(bottom, top + 1));
@@ -192,6 +201,16 @@ public class GridEditorView extends View {
                 c.restore();
             }
 
+            if (!w.enabled) { // switched off (Tasker or the panel): still editable, shown dimmed
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0xAA000000);
+                c.drawRoundRect(r, rad, rad, paint);
+                paint.setColor(0xFFFFFFFF);
+                paint.setTextSize(12 * dp);
+                paint.setTextAlign(Paint.Align.CENTER);
+                c.drawText("OFF", r.centerX(), r.centerY() + 4 * dp, paint);
+                paint.setTextAlign(Paint.Align.LEFT);
+            }
             if (s && interactive) {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(accent);
@@ -298,7 +317,7 @@ public class GridEditorView extends View {
 
     private float[] nRef() {
         if (nRect != null) return nRect;
-        float w = real.widthPixels, h = real.heightPixels; // estimate until SystemUI has reported the real one
+        float w = dispW(), h = dispH(); // estimate until SystemUI has reported the real one
         return new float[]{0, h * 0.22f, w, h * 0.88f, w, h};
     }
 

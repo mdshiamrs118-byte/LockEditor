@@ -19,7 +19,7 @@ import java.util.UUID;
 /** Named layout backups, kept as JSON files in the app's private storage (files/backups/<id>.json). */
 public final class BackupStore {
     public static final class Backup {
-        public String id, name, configJson;
+        public String id, name, configJson, configLandJson;
         public long created;
         public int widgets, rows, cols;
     }
@@ -60,6 +60,7 @@ public final class BackupStore {
             b.name = cleanName(name);
             b.created = System.currentTimeMillis();
             b.configJson = cfg.toJson(false).toString();
+            b.configLandJson = ConfigStore.hasLand(c) ? ConfigStore.load(c, true).toJson(false).toString() : null;
             fill(b);
             write(c, b);
             return b;
@@ -81,6 +82,7 @@ public final class BackupStore {
 
     /** Applies a backup: replaces the current layout and settings. */
     public static void restore(Context c, Backup b) {
+        if (b.configLandJson != null) ConfigStore.saveLayout(c, Config.fromJson(b.configLandJson), true);
         ConfigStore.saveLayout(c, Config.fromJson(b.configJson));
     }
 
@@ -117,6 +119,8 @@ public final class BackupStore {
         b.name = cleanName(o.optString("name", "Backup"));
         b.created = o.optLong("created", 0);
         b.configJson = o.getJSONObject("config").toString();
+        JSONObject lj = o.optJSONObject("configLand");
+        b.configLandJson = lj != null ? lj.toString() : null;
         fill(b);
         return b;
     }
@@ -135,6 +139,7 @@ public final class BackupStore {
         o.put("name", b.name);
         o.put("created", b.created);
         o.put("config", new JSONObject(b.configJson));
+        if (b.configLandJson != null) o.put("configLand", new JSONObject(b.configLandJson));
         return o;
     }
 

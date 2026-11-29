@@ -46,7 +46,9 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
     private SnapSync snaps;
     private SharedPreferences uiPrefs;
     private FrameLayout root;
-    private LinearLayout inspector, toolbar, topBar;
+    private LinearLayout inspector, topBar;
+    private View fab;
+    private boolean land;
     private TextView undoBtn, redoBtn, snapBtn, guideBtn, notifBtn;
     private float d;
     private int insetTop, insetBottom;
@@ -76,11 +78,14 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
                 android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         d = getResources().getDisplayMetrics().density;
         uiPrefs = getSharedPreferences("lockeditor_ui", MODE_PRIVATE);
+        land = getIntent().getBooleanExtra("land", false); // which layout is being edited
+        setRequestedOrientation(land ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         snap = uiPrefs.getFloat("snap", 1f);
         guides = uiPrefs.getBoolean("guides", true);
         showNotif = uiPrefs.getBoolean("showNotif", true);
         limits = Limits.load(this);
-        cfg = ConfigStore.load(this);
+        cfg = ConfigStore.load(this, land);
         cur = state();
         for (AppWidgetProviderInfo i : AppWidgetManager.getInstance(this).getInstalledProviders())
             infos.put(i.provider.flattenToString(), i);
@@ -96,6 +101,7 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         editor.setSnap(snap);
         editor.setGuides(guides);
         editor.setLimits(limits);
+        editor.setLandscape(land);
         editor.setShowNotif(showNotif);
         root.addView(editor, new FrameLayout.LayoutParams(-1, -1));
 
@@ -115,7 +121,14 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         r1.addView(redoBtn, marginLp(dp(6)));
         View spacer = new View(this);
         r1.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        r1.addView(chip(cfg.rows + " × " + cfg.cols));
+        if (land) {
+            TextView imp = chip("Import");
+            imp.setOnClickListener(v -> importFromPortrait());
+            r1.addView(imp, marginLp(dp(8)));
+        }
+        TextView orientBtn = chip((land ? "Landscape" : "Portrait") + " ⟳");
+        orientBtn.setOnClickListener(v -> switchOrientation());
+        r1.addView(orientBtn, marginLp(dp(8)));
         topBar.addView(r1, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout r2 = new LinearLayout(this);
         r2.setGravity(Gravity.END);
@@ -144,36 +157,45 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         inspector.setVisibility(View.GONE);
         root.addView(inspector, new FrameLayout.LayoutParams(-1, -2));
 
-        // bottom toolbar
-        toolbar = new LinearLayout(this);
-        toolbar.setGravity(Gravity.CENTER);
-        toolbar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        toolbar.setBackground(rounded(PANEL, 30));
-        TextView add = pill("Add widget", true);
-        add.setOnClickListener(v -> pickWidget());
-        TextView conf = pill("Configure", false);
-        conf.setOnClickListener(v -> configureSelected());
-        TextView del = pill("Delete", false);
-        del.setOnClickListener(v -> deleteSelected());
-        toolbar.addView(add);
-        toolbar.addView(conf);
-        toolbar.addView(del);
-        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        blp.bottomMargin = dp(20);
-        root.addView(toolbar, blp);
+        // add-widget button: a round plus icon in the corner
+        fab = new View(this) {
+            private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                float w = getWidth(), h = getHeight(), r = Math.min(w, h) / 2f, a = r * 0.42f;
+                p.setStyle(android.graphics.Paint.Style.FILL);
+                p.setColor(ACC);
+                c.drawCircle(w / 2f, h / 2f, r, p);
+                p.setColor(Color.WHITE);
+                p.setStrokeWidth(dp(3));
+                p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                c.drawLine(w / 2f - a, h / 2f, w / 2f + a, h / 2f, p);
+                c.drawLine(w / 2f, h / 2f - a, w / 2f, h / 2f + a, p);
+            }
+        };
+        fab.setContentDescription("Add widget");
+        fab.setElevation(dp(6));
+        fab.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline o) { o.setOval(0, 0, v.getWidth(), v.getHeight()); }
+        });
+        fab.setOnClickListener(v -> pickWidget());
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.END);
+        flp.setMargins(0, 0, dp(16), dp(20));
+        root.addView(fab, flp);
 
         root.setOnApplyWindowInsetsListener((v, ins) -> {
             insetTop = Math.max(ins.getSystemWindowInsetTop(),
                     ins.getDisplayCutout() != null ? ins.getDisplayCutout().getSafeInsetTop() : 0);
             insetBottom = ins.getSystemWindowInsetBottom();
             ((FrameLayout.LayoutParams) topBar.getLayoutParams()).topMargin = insetTop + dp(10);
-            ((FrameLayout.LayoutParams) toolbar.getLayoutParams()).bottomMargin = insetBottom + dp(20);
+            ((FrameLayout.LayoutParams) fab.getLayoutParams()).bottomMargin = insetBottom + dp(20);
             placeInspector();
             return ins;
         });
 
         setContentView(root);
         immersive();
+        if (land && !ConfigStore.hasLand(this) && cfg.widgets.isEmpty())
+            Toast.makeText(this, "Landscape layout is empty. Add widgets, or tap Import to reuse the portrait ones.", Toast.LENGTH_LONG).show();
     }
 
     @Override
@@ -258,7 +280,7 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
     }
 
     private void save() {
-        ConfigStore.saveLayout(this, cfg);
+        ConfigStore.saveLayout(this, cfg, land);
         editor.invalidate();
     }
 
@@ -299,6 +321,7 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         String selUid = old != null ? old.uid : null;
         cfg.widgets.clear();
         cfg.widgets.addAll(t.widgets);
+        for (Config.Widget w : cfg.widgets) w.enabled = ConfigStore.isEnabled(this, w.uid); // on/off is not part of undo
         cfg.notifW = t.notifW;
         cfg.notifH = t.notifH;
         cfg.notifDx = t.notifDx;
@@ -364,7 +387,7 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView name = new TextView(this);
-        name.setText(label(w.provider));
+        name.setText(title(w));
         name.setTextColor(Color.WHITE);
         name.setTextSize(15);
         name.setTypeface(name.getTypeface(), android.graphics.Typeface.BOLD);
@@ -397,6 +420,18 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         lr.addView(miniChip("▲", v -> layer(2)), marginLp(dp(6)));
         lr.addView(miniChip("Front", v -> layer(3)), marginLp(dp(6)));
         inspector.addView(lr);
+
+        // rename (the name Tasker uses), on/off, delete
+        LinearLayout xr = new LinearLayout(this);
+        xr.setGravity(Gravity.CENTER_VERTICAL);
+        xr.setPadding(0, dp(8), 0, 0);
+        xr.addView(miniChip("Rename", v -> renameSelected()));
+        xr.addView(miniChip(w.enabled ? "Shown" : "Hidden", v -> toggleEnabled()), marginLp(dp(8)));
+        xr.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView del = miniChip("Delete", v -> deleteSelected());
+        del.setBackground(rounded(0x66D64545, 14));
+        xr.addView(del);
+        inspector.addView(xr);
     }
 
     private void layer(int op) { // 0 = send to back, 1 = one down, 2 = one up, 3 = bring to front
@@ -480,7 +515,7 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
 
     /** Where SystemUI says the stock notification list sits; until then the editor draws an estimate. */
     private void loadNotifRect() {
-        JSONObject o = ConfigStore.flags(this).optJSONObject("notifrect");
+        JSONObject o = ConfigStore.flags(this).optJSONObject(land ? "notifrect_land" : "notifrect");
         if (o == null) return;
         String[] p = o.optString("v", "").split(",");
         if (p.length != 6) return;
@@ -552,6 +587,78 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         commit();
     }
 
+    // ---------- orientation, names, on/off ----------
+    private String title(Config.Widget w) {
+        return w.name != null && !w.name.trim().isEmpty() ? w.name.trim() : label(w.provider);
+    }
+
+    private void switchOrientation() {
+        startActivity(new android.content.Intent(this, EditorActivity.class).putExtra("land", !land));
+        finish();
+    }
+
+    private void toggleEnabled() {
+        Config.Widget w = editor.getSelected();
+        if (w == null) return;
+        w.enabled = !w.enabled;
+        ConfigStore.setEnabled(this, w.uid, w.enabled);
+        ConfigStore.notifyChanged(this);
+        editor.invalidate();
+        rebuildInspector();
+    }
+
+    private void renameSelected() {
+        final Config.Widget w = editor.getSelected();
+        if (w == null) return;
+        final android.widget.EditText e = new android.widget.EditText(this);
+        e.setSingleLine(true);
+        e.setText(w.name == null ? "" : w.name);
+        e.setHint(label(w.provider));
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(e, new LinearLayout.LayoutParams(-1, -2));
+        new AlertDialog.Builder(this).setTitle("Widget name (used by Tasker)").setView(box)
+                .setPositiveButton("Save", (x, k) -> { w.name = e.getText().toString().trim(); commit(); })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    /** Landscape: reuse widgets of the portrait layout (the same hosted widget, so nothing needs setting up again). */
+    private void importFromPortrait() {
+        final Config p = ConfigStore.load(this, false);
+        final List<Config.Widget> avail = new ArrayList<>();
+        for (Config.Widget w : p.widgets) {
+            boolean have = false;
+            for (Config.Widget x : cfg.widgets) if (x.uid.equals(w.uid)) have = true;
+            if (!have) avail.add(w);
+        }
+        if (avail.isEmpty()) {
+            Toast.makeText(this, "Every portrait widget is already in this layout", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final boolean[] on = new boolean[avail.size()];
+        String[] names = new String[avail.size()];
+        for (int i = 0; i < names.length; i++) { names[i] = title(avail.get(i)); on[i] = true; }
+        new AlertDialog.Builder(this).setTitle("Import from portrait")
+                .setMultiChoiceItems(names, on, (d2, i, checked) -> on[i] = checked)
+                .setPositiveButton("Import", (d2, k) -> {
+                    for (int i = 0; i < on.length; i++) {
+                        if (!on[i]) continue;
+                        Config.Widget src = avail.get(i), w = new Config.Widget();
+                        w.uid = src.uid;
+                        w.provider = src.provider;
+                        w.name = src.name;
+                        w.colSpan = Math.max(1, Math.min(Math.round(src.colSpan * cfg.cols / (float) p.cols), cfg.cols));
+                        w.rowSpan = Math.max(1, Math.min(Math.round(src.rowSpan * cfg.rows / (float) p.rows), cfg.rows));
+                        int[] pos = cfg.findFree(w.rowSpan, w.colSpan);
+                        w.row = pos[0];
+                        w.col = pos[1];
+                        w.enabled = ConfigStore.isEnabled(this, w.uid);
+                        cfg.widgets.add(w);
+                    }
+                    commit();
+                }).setNegativeButton("Cancel", null).show();
+    }
+
     // ---------- widgets ----------
     private Drawable loadPreview(AppWidgetProviderInfo i) {
         Drawable dr = null;
@@ -620,20 +727,6 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
         cfg.widgets.remove(w);
         editor.setSelected(null);
         commit();
-    }
-
-    private void configureSelected() {
-        Config.Widget w = editor.getSelected();
-        if (w == null) { Toast.makeText(this, "Select a widget first", Toast.LENGTH_SHORT).show(); return; }
-        int id = -1;
-        for (Config.Widget f : ConfigStore.load(this).widgets) if (f.uid.equals(w.uid)) id = f.id;
-        if (id <= 0) {
-            Toast.makeText(this, "Widget not bound yet: lock and unlock once, then try again", Toast.LENGTH_LONG).show();
-            return;
-        }
-        ConfigStore.setRuntime(this, w.uid, id, false); // SystemUI sees "not configured" and opens setup
-        ConfigStore.notifyChanged(this);
-        Toast.makeText(this, "Opening the widget's setup screen…", Toast.LENGTH_SHORT).show();
     }
 
     // ---------- GridEditorView.Host ----------

@@ -42,8 +42,10 @@ public class ConfigProvider extends ContentProvider {
         if ("get".equals(method)) {
             ConfigStore.setFlag(c, "hook", "ok"); // SystemUI is alive and talking to us
             Config cfg = ConfigStore.load(c);
-            cfg.orphans.addAll(ConfigStore.popOrphans(c, cfg));
+            Config land = ConfigStore.hasLand(c) ? ConfigStore.load(c, true) : null;
+            cfg.orphans.addAll(land != null ? ConfigStore.popOrphans(c, cfg, land) : ConfigStore.popOrphans(c, cfg));
             out.putString("json", cfg.toJson(true).toString());
+            if (land != null) out.putString("jsonLand", land.toJson(true).toString());
         } else if ("set_id".equals(method) && extras != null) {
             ConfigStore.setRuntime(c, arg, extras.getInt("id", -1), extras.getBoolean("configured"));
         } else if ("log".equals(method)) {

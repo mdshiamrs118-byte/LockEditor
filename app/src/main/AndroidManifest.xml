@@ -24,11 +24,30 @@
         <activity
             android:name=".EditorActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
 
         <activity android:name=".SetupActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".BackupsActivity" android:exported="false" android:screenOrientation="portrait" />
+
+        <!-- Tasker / Locale action plugin: configuration screen + the receiver that runs it -->
+        <activity
+            android:name=".TaskerEditActivity"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="Lock Editor"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".ExternalReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.FIRE_SETTING" />
+                <action android:name="com.lockeditor.rs118.action.WIDGET" />
+                <action android:name="com.lockeditor.rs118.action.LAYOUT" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name=".ConfigProvider"

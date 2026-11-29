@@ -21,6 +21,19 @@ Push this folder to a GitHub repo -> Actions -> "Android CI" -> download the `Lo
 - **Notifications**: the amber box is the lock screen notification list. Drag to move, corner handle to resize, or use the panel (W/H %, X/Y dp). Size mode **Stretch** scales the notifications with the box; **Reflow** resizes the list itself so notifications keep their size (more or fewer fit). **Max** caps how many are shown. Toggle the box with the Notifs chip. Widgets sit above it, as on the real lock screen.
 - The editor and home preview show live renders of the widgets as hosted by SystemUI.
 
+## Landscape
+Home screen > Lock screen card: Portrait / Landscape switch. The editor opens in the chosen orientation.
+Landscape is a second layout (own grid, insets, notification box). A widget can be in both layouts: it is the same hosted widget, so nothing is set up twice.
+In the landscape editor, **Import** reuses portrait widgets. Delete only removes a widget from the layout you are editing.
+Until a landscape layout is saved, landscape uses the portrait one. Whether the lock screen rotates at all depends on your ROM.
+
+## Tasker
+- Plugin: Action > Plugin > Lock Editor. Turn a widget on / off / toggle, or switch to a saved layout (backup by name).
+- Without the plugin: Action > System > Send Intent. Action `com.lockeditor.rs118.action.WIDGET`, Package `com.lockeditor.rs118`,
+  Target Broadcast Receiver, Extras `widget:<name | all>` and `state:on|off|toggle`. Layouts: action `...action.LAYOUT`, extra `layout:<backup name>`.
+- Widgets are found by the name set with **Rename** in the editor, their label, their id, or `all`.
+- Tools > Tasker & intents has the help text and a switch to turn external control off.
+
 ## Backups
 Backups list: new, restore (saves the current state first), rename, delete, export to a .json file, import from a file.
 
