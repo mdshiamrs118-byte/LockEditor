@@ -55,6 +55,7 @@ final class LockWidgetLayer {
     private final Runnable snapRun = new Runnable() { @Override public void run() { snapshot(); } };
     private Config port, land;
     private boolean lastShown, activeLand;
+    private String lastSummary = "";
 
     private static final class Entry {
         final String uid;
@@ -159,8 +160,12 @@ final class LockWidgetLayer {
     void update(Config p, Config l) {
         port = p;
         land = l;
-        KeyguardHooks.dlog("config loaded: " + p.widgets.size() + " portrait + " + (l == null ? 0 : l.widgets.size())
-                + " landscape widget(s), grid " + p.rows + "x" + p.cols);
+        String summary = p.widgets.size() + " portrait + " + (l == null ? 0 : l.widgets.size())
+                + " landscape widget(s), grid " + p.rows + "x" + p.cols;
+        if (!summary.equals(lastSummary)) {
+            lastSummary = summary;
+            KeyguardHooks.dlog("config loaded: " + summary);
+        }
         for (int oid : p.orphans) {
             try { host.deleteAppWidgetId(oid); } catch (Throwable ignored) { }
         }

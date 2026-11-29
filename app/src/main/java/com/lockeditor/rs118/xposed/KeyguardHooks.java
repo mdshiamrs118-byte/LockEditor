@@ -30,6 +30,7 @@ import de.robv.android.xposed.XposedHelpers;
 /** All hooks that run inside com.android.systemui. */
 final class KeyguardHooks {
     static final String TAG = "[LockEditor] ";
+    static final String BUILD = "card-replace-2"; // shown in the Status log so you can tell which version SystemUI is running
     static final Uri URI = Uri.parse(Config.URI);
     static final Handler MAIN = new Handler(Looper.getMainLooper());
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -90,7 +91,7 @@ final class KeyguardHooks {
 
     static void install(final ClassLoader cl) {
         sysuiLoader = cl;
-        dlog("hooks installed in SystemUI");
+        dlog("hooks installed in SystemUI (build " + BUILD + ")");
 
         // 1) Find keyguard views when they attach
         XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
@@ -606,6 +607,8 @@ final class KeyguardHooks {
             bgPath.reset();
             bgPath.addRoundRect(bgRect, radii, android.graphics.Path.Direction.CW);
             bgPaint.setStyle(android.graphics.Paint.Style.FILL);
+            if (bgPaint.getXfermode() == null)
+                bgPaint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC));
             bgPaint.setColor(c.notifBgColor);
             canvas.save();
             canvas.clipRect(0, clipTop, w, bottom - clipBottom);

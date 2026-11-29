@@ -212,7 +212,7 @@ public final class ConfigStore {
         String old = prefs(c).getString("log", "");
         String[] ls = old.isEmpty() ? new String[0] : old.split("\n");
         StringBuilder sb = new StringBuilder();
-        for (int i = Math.max(0, ls.length - 59); i < ls.length; i++) sb.append(ls[i]).append('\n');
+        for (int i = Math.max(0, ls.length - 199); i < ls.length; i++) sb.append(ls[i]).append('\n');
         sb.append(ts).append("  ").append(line);
         prefs(c).edit().putString("log", sb.toString()).apply();
     }
