@@ -177,6 +177,11 @@ final class KeyguardHooks {
     private static final java.util.Set<String> stockFound = new java.util.TreeSet<>();
 
     private static void detectStock(View v, String cls) {
+        if (cls.endsWith(".FakeShadowView")) { // a translucent custom card would show its shadow through
+            register(v, "cardshadow");
+            applyHidden();
+            return;
+        }
         if (cls.endsWith(".NotificationBackgroundView")) { // notification cards: see applyNotifBg
             hookBgClass(v.getClass());
             applyNotifBg(v);
@@ -540,7 +545,14 @@ final class KeyguardHooks {
             XC_MethodHook draw = new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) {
-                    if (p.thisObject instanceof View) enforceNotifBg((View) p.thisObject);
+                    if (!(p.thisObject instanceof View)) return;
+                    View v = (View) p.thisObject;
+                    Object a0 = p.args != null && p.args.length > 0 ? p.args[0] : null;
+                    if (a0 instanceof android.graphics.Canvas && drawCustomBg(v, (android.graphics.Canvas) a0)) {
+                        p.setResult(null); // the original background is not drawn at all
+                        return;
+                    }
+                    enforceNotifBg(v);
                 }
             };
             int n = XposedBridge.hookAllMethods(k, "setTint", after).size()
@@ -549,6 +561,64 @@ final class KeyguardHooks {
             dlog("notification card hooks on " + k.getName() + " (setTint/setCustomBackground: " + n + ", onDraw: " + dr + ")");
         } catch (Throwable t) {
             XposedBridge.log(t);
+        }
+    }
+
+    private static final android.graphics.Paint bgPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+    private static final android.graphics.Path bgPath = new android.graphics.Path();
+    private static final android.graphics.RectF bgRect = new android.graphics.RectF();
+    private static java.lang.reflect.Field fTop, fHeight, fClipTop, fClipBottom, fRadii;
+    private static boolean bgDrawFieldsTried, drawLogged;
+
+    /**
+     * Draws the card in our colour instead of the original background (same bounds, clipping and corner radii as the
+     * original uses). Returns true when the original must be skipped.
+     */
+    private static boolean drawCustomBg(View v, android.graphics.Canvas canvas) {
+        try {
+            Config c = cfg;
+            if (!c.notifBg || !lockShown) return false;
+            if (!bgDrawFieldsTried) {
+                bgDrawFieldsTried = true;
+                fTop = findField(v.getClass(), "mBackgroundTop");
+                fHeight = findField(v.getClass(), "mActualHeight");
+                fClipTop = findField(v.getClass(), "mClipTopAmount");
+                fClipBottom = findField(v.getClass(), "mClipBottomAmount");
+                fRadii = findField(v.getClass(), "mCornerRadii");
+            }
+            int w = v.getWidth();
+            int top = fTop != null ? fTop.getInt(v) : 0;
+            int bottom = fHeight != null ? fHeight.getInt(v) : v.getHeight();
+            if (bottom <= 0) bottom = v.getHeight();
+            int clipTop = fClipTop != null ? fClipTop.getInt(v) : 0;
+            int clipBottom = fClipBottom != null ? fClipBottom.getInt(v) : 0;
+            if (w <= 0 || bottom <= top) return true; // nothing to draw, still skip the original
+            float[] radii = null;
+            if (fRadii != null) {
+                Object r = fRadii.get(v);
+                if (r instanceof float[] && ((float[]) r).length == 8) radii = (float[]) r;
+            }
+            if (radii == null) {
+                radii = new float[8];
+                java.util.Arrays.fill(radii, 12 * v.getResources().getDisplayMetrics().density);
+            }
+            bgRect.set(0, top, w, bottom);
+            bgPath.reset();
+            bgPath.addRoundRect(bgRect, radii, android.graphics.Path.Direction.CW);
+            bgPaint.setStyle(android.graphics.Paint.Style.FILL);
+            bgPaint.setColor(c.notifBgColor);
+            canvas.save();
+            canvas.clipRect(0, clipTop, w, bottom - clipBottom);
+            canvas.drawPath(bgPath, bgPaint);
+            canvas.restore();
+            if (!drawLogged) {
+                drawLogged = true;
+                dlog("notification card drawn with the custom background, color #" + Integer.toHexString(c.notifBgColor)
+                        + " (" + w + "x" + (bottom - top) + ", corner radii " + (fRadii != null ? "from the card" : "default") + ")");
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -646,16 +716,26 @@ final class KeyguardHooks {
         return n;
     }
 
-    /** One line in the Status log describing what a notification card is made of (helps when a ROM differs). */
+    /** Status log lines describing the card and the current setting (helps when a ROM differs). */
     private static void dumpBgOnce(View v, android.graphics.drawable.Drawable d) {
         if (bgDumped) return;
         bgDumped = true;
+        Config c = cfg;
+        dlog("notification background setting: custom=" + c.notifBg + " color=#" + Integer.toHexString(c.notifBgColor)
+                + " lockScreenShown=" + lockShown);
         StringBuilder sb = new StringBuilder();
         if (v.getParent() instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v.getParent();
-            for (int i = 0; i < g.getChildCount(); i++) sb.append(g.getChildAt(i).getClass().getSimpleName()).append(' ');
+            sb.append("row ").append(g.getClass().getSimpleName()).append(" bg=")
+                    .append(g.getBackground() == null ? "none" : describe(g.getBackground(), 0))
+                    .append(" elevation=").append(g.getElevation()).append(" children:");
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View ch = g.getChildAt(i);
+                sb.append(' ').append(ch.getClass().getSimpleName()).append("(vis=").append(ch.getVisibility())
+                        .append(",alpha=").append(ch.getAlpha()).append(")");
+            }
         }
-        dlog("notification card: " + v.getClass().getSimpleName() + " in [" + sb.toString().trim() + "], drawable " + describe(d, 0));
+        dlog("notification card: " + v.getClass().getSimpleName() + ", drawable " + describe(d, 0) + " | " + sb);
     }
 
     static void applyNotifBg(View v) {
@@ -704,6 +784,7 @@ final class KeyguardHooks {
         if (lockShown == shown) return;
         lockShown = shown;
         applyAllNotifBg();
+        applyHidden();
     }
 
     // ---------------- portrait / landscape ----------------
@@ -730,6 +811,7 @@ final class KeyguardHooks {
             case "hint": return c.hideHints;
             case "carrier": return c.hideCarrier;
             case "statusbar": return c.hideStatusBar;
+            case "cardshadow": return c.notifBg && lockShown;
             default: return false;
         }
     }
