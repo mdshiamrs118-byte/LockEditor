@@ -132,6 +132,7 @@ final class LockWidgetLayer {
         KeyguardHooks.reportNotifBounds(sv);
         if (shown != lastShown) {
             lastShown = shown;
+            KeyguardHooks.setLockShown(shown);
             KeyguardHooks.dlog("lock screen " + (shown ? "SHOWN" : "hidden") + " (alpha=" + a + ")");
             if (shown) KeyguardHooks.maybeRefresh(sv.getContext());
         }

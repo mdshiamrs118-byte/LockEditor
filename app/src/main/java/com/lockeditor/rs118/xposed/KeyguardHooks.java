@@ -162,6 +162,27 @@ final class KeyguardHooks {
             XposedBridge.log(t);
         }
 
+        // 6) Notification card background: re-apply our colour whenever SystemUI re-tints a card
+        try {
+            Class<?> nbv = XposedHelpers.findClassIfExists(
+                    "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl);
+            if (nbv != null) {
+                XC_MethodHook bg = new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam p) {
+                        if (p.thisObject instanceof View) applyNotifBg((View) p.thisObject);
+                    }
+                };
+                java.util.Set<XC_MethodHook.Unhook> hs = XposedBridge.hookAllMethods(nbv, "setTint", bg);
+                XposedBridge.hookAllMethods(nbv, "setCustomBackground", bg);
+                if (hs.isEmpty()) dlog("NotificationBackgroundView.setTint not found (the background option won't work)");
+            } else {
+                dlog("NotificationBackgroundView not found (the background option won't work)");
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
+
         // 4) Widget taps on the lock screen: dismiss keyguard then launch
         try {
             Class<?> och = XposedHelpers.findClassIfExists("android.widget.RemoteViews$OnClickHandler", cl);
@@ -210,6 +231,10 @@ final class KeyguardHooks {
     private static final java.util.Set<String> stockFound = new java.util.TreeSet<>();
 
     private static void detectStock(View v, String cls) {
+        if (cls.endsWith(".NotificationBackgroundView")) { // notification cards: see applyNotifBg
+            applyNotifBg(v);
+            return;
+        }
         String cat = null;
         if (cls.endsWith(".LockIcon")) cat = "lockicon";
         else if (cls.endsWith(".KeyguardStatusBarView")) cat = "statusbar";
@@ -506,6 +531,66 @@ final class KeyguardHooks {
         } catch (Throwable ignored) { }
     }
 
+    // ---------------- notification card background ----------------
+    private static final Map<View, Boolean> bgViews = Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static volatile boolean lockShown;
+    private static java.lang.reflect.Field bgField, tintField;
+    private static boolean bgFieldsTried, bgTouched;
+
+    private static java.lang.reflect.Field findField(Class<?> c, String name) {
+        for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = k.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) { }
+        }
+        return null;
+    }
+
+    /**
+     * Custom colour (SRC_IN keeps the card's rounded shape and scales its alpha) while the lock screen is showing;
+     * otherwise SystemUI's own tint is put back.
+     */
+    static void applyNotifBg(View v) {
+        try {
+            bgViews.put(v, Boolean.TRUE);
+            Config c = cfg;
+            if (!c.notifBg && !bgTouched) return; // feature unused: leave SystemUI alone
+            if (!bgFieldsTried) {
+                bgFieldsTried = true;
+                bgField = findField(v.getClass(), "mBackground");
+                tintField = findField(v.getClass(), "mTintColor");
+                if (bgField == null) dlog("notification background drawable not found (the background option won't work)");
+            }
+            if (bgField == null) return;
+            Object o = bgField.get(v);
+            if (!(o instanceof android.graphics.drawable.Drawable)) return;
+            android.graphics.drawable.Drawable d = (android.graphics.drawable.Drawable) o;
+            if (c.notifBg && lockShown) {
+                bgTouched = true;
+                d.setColorFilter(new android.graphics.PorterDuffColorFilter(c.notifBgColor, android.graphics.PorterDuff.Mode.SRC_IN));
+            } else {
+                int tint = tintField != null ? tintField.getInt(v) : 0;
+                if (tint != 0) d.setColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_ATOP);
+                else d.clearColorFilter();
+            }
+            v.invalidate();
+        } catch (Throwable ignored) { }
+    }
+
+    static void applyAllNotifBg() {
+        List<View> vs;
+        synchronized (bgViews) { vs = new ArrayList<>(bgViews.keySet()); }
+        for (View v : vs) applyNotifBg(v);
+    }
+
+    static void setLockShown(boolean shown) {
+        if (lockShown == shown) return;
+        lockShown = shown;
+        applyAllNotifBg();
+    }
+
     // ---------------- portrait / landscape ----------------
     static void pickActive(Context c) {
         boolean land = c.getResources().getConfiguration().orientation
@@ -599,6 +684,7 @@ final class KeyguardHooks {
                             cfgLand = nl;
                             pickActive(ctx);
                             applyHidden();
+                            applyAllNotifBg();
                             LockWidgetLayer l = layer;
                             if (l != null) l.update(n, nl);
                         }

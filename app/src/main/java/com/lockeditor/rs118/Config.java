@@ -24,6 +24,8 @@ public class Config {
     public int insetTop, insetBottom; // dp, shrinks the widget area
     public int notifW = 100, notifH = 100; // % size of the lock screen notification list
     public int notifDx, notifDy;           // dp offset of the notification list
+    public boolean notifBg;                // custom notification card background (shared by both layouts)
+    public int notifBgColor = 0xCC202124;  // ARGB of the custom background
     public int notifMode;                  // 0 = stretch (scale the list), 1 = reflow (resize the list, notifications keep their size)
     public int notifMax;                   // most notifications shown on the lock screen, 0 = stock behaviour
     /** List order is the layer order: the last widget is drawn on top. */
@@ -73,6 +75,8 @@ public class Config {
         hideCarrier = o.hideCarrier;
         hideStatusBar = o.hideStatusBar;
         debug = o.debug;
+        notifBg = o.notifBg;
+        notifBgColor = o.notifBgColor;
     }
 
     /** 1, 2.5, 0.25 ... without trailing zeros. */
@@ -94,7 +98,7 @@ public class Config {
                     .put("hideLockIcon", hideLockIcon).put("hideHints", hideHints)
                     .put("hideCarrier", hideCarrier).put("hideStatusBar", hideStatusBar)
                     .put("debug", debug).put("notifW", notifW).put("notifH", notifH).put("notifDx", notifDx).put("notifDy", notifDy)
-                    .put("notifMode", notifMode).put("notifMax", notifMax)
+                    .put("notifBg", notifBg).put("notifBgColor", notifBgColor).put("notifMode", notifMode).put("notifMax", notifMax)
                     .put("insetTop", insetTop).put("insetBottom", insetBottom);
             JSONArray a = new JSONArray();
             for (Widget w : widgets) {
@@ -133,6 +137,8 @@ public class Config {
             c.notifH = Math.max(10, o.optInt("notifH", 100));
             c.notifDx = o.optInt("notifDx");
             c.notifDy = o.optInt("notifDy");
+            c.notifBg = o.optBoolean("notifBg");
+            c.notifBgColor = o.optInt("notifBgColor", 0xCC202124);
             c.notifMode = o.optInt("notifMode");
             c.notifMax = Math.max(0, o.optInt("notifMax"));
             c.insetTop = o.optInt("insetTop");

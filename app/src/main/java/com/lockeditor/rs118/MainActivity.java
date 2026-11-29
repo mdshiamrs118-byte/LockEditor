@@ -289,6 +289,15 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
             recreate();
         }));
         nc.addView(slider("Max (0 = auto)", cfg.notifMax, 0, 12, "", v -> cfg.notifMax = v));
+        nc.addView(tapRow("Background: " + (cfgP.notifBg ? "Custom" : "Stock"), v ->
+                NotifBgDialog.show(this, cfgP.notifBg, cfgP.notifBgColor, (custom, argb) -> {
+                    cfgP.notifBg = custom;
+                    cfgP.notifBgColor = argb;
+                    cfgL.notifBg = custom;
+                    cfgL.notifBgColor = argb;
+                    save();
+                    recreate();
+                })));
         nc.addView(tapRow("Reset", v -> {
             cfg.notifW = 100; cfg.notifH = 100; cfg.notifDx = 0; cfg.notifDy = 0;
             save();

@@ -373,7 +373,7 @@ public class GridEditorView extends View {
                 float top = bx[1] + m + i * (cardH + gap);
                 if (top + cardH > bx[3] - m) break;
                 float l = bx[0] + m, rr = bx[2] - m, w = rr - l;
-                paint.setColor(light ? 0x99FFFFFF : 0x55FFFFFF);
+                paint.setColor(cfg.notifBg ? cfg.notifBgColor : (light ? 0x99FFFFFF : 0x55FFFFFF));
                 c.drawRoundRect(cardXf(reflow, l, top, rr, top + cardH, r), 10 * dp, 10 * dp, paint);
                 paint.setColor(0x66000000);
                 c.drawRoundRect(cardXf(reflow, l + 16 * den, top + 14 * den, l + 16 * den + w * 0.35f, top + 24 * den, r), 3 * dp, 3 * dp, paint);

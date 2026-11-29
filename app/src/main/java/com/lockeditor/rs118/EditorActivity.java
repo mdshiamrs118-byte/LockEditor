@@ -569,11 +569,28 @@ public class EditorActivity extends Activity implements GridEditorView.Host {
             cfg.notifW = 100; cfg.notifH = 100; cfg.notifDx = 0; cfg.notifDy = 0;
             commit();
         }));
-        row.addView(miniChip(cfg.hideNotifs ? "Notifications: hidden" : "Notifications: shown", v -> {
+        row.addView(miniChip(cfg.hideNotifs ? "Notifs: hidden" : "Notifs: shown", v -> {
             cfg.hideNotifs = !cfg.hideNotifs;
             commit();
         }), marginLp(dp(8)));
+        row.addView(miniChip("Background", v ->
+                NotifBgDialog.show(this, cfg.notifBg, cfg.notifBgColor, (custom, argb) -> applyNotifBg(custom, argb))), marginLp(dp(8)));
         inspector.addView(row);
+    }
+
+    /** The notification background is shared by both layouts, so it is stored in the portrait one. */
+    private void applyNotifBg(boolean custom, int argb) {
+        cfg.notifBg = custom;
+        cfg.notifBgColor = argb;
+        if (land) {
+            Config p = ConfigStore.load(this);
+            p.notifBg = custom;
+            p.notifBgColor = argb;
+            ConfigStore.saveLayout(this, p, false);
+        }
+        save();
+        cur = state(); // not an undo step
+        rebuildInspector();
     }
 
     private void adjustNotif(int field, int delta) {
