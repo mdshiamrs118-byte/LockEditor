@@ -44,9 +44,7 @@ public class SetupActivity extends BaseActivity {
         root.setPadding(dp(PAD), dp(20), dp(PAD), dp(PAD));
         scroll.addView(root);
 
-        TextView title = text("Setup check", 28, ui.txt, true);
-        title.setPadding(dp(6), 0, 0, dp(4));
-        root.addView(title);
+        root.addView(header("Setup check", null, true));
         summary = text("Checking…", 13, ui.sub, false);
         summary.setPadding(dp(6), 0, dp(6), dp(12));
         root.addView(summary);

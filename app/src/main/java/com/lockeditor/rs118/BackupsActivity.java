@@ -36,12 +36,7 @@ public class BackupsActivity extends BaseActivity {
         root.setPadding(dp(PAD), dp(20), dp(PAD), dp(PAD));
         scroll.addView(root);
 
-        TextView title = text("Backups", 28, ui.txt, true);
-        title.setPadding(dp(6), 0, 0, dp(4));
-        root.addView(title);
-        TextView hint = text("Saved inside the app. Restore a layout, or export it to a file to keep it elsewhere.", 12, ui.sub, false);
-        hint.setPadding(dp(6), 0, dp(6), dp(12));
-        root.addView(hint);
+        root.addView(header("Backups", "Saved inside the app. Restore, rename, delete, or export to a file.", true));
 
         LinearLayout actions = new LinearLayout(this);
         TextView add = button("New backup", true, v -> askNewBackup());

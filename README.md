@@ -5,6 +5,11 @@ LSPosed module for AOSP Android 11 (minSdk 29). Hooks `com.android.systemui` and
 ## Build (GitHub Actions)
 Push this folder to a GitHub repo -> Actions -> "Android CI" -> download the `LockEditor-debug-apk` artifact.
 
+## App layout
+Home is a dashboard: live preview, Portrait/Landscape switch and Edit layout on top, then settings grouped as
+Customize (grid, hide, notifications), Automate & protect (Tasker, backups) and App (appearance, setup check, tools).
+Each entry opens its own page; pages for grid, hide and notifications show a live preview.
+
 ## Use
 1. Install the APK, enable it in LSPosed with scopes **System UI** and **System Framework**, then reboot
    (or at least restart SystemUI).

@@ -1,73 +1,45 @@
 package com.lockeditor.rs118;
 
-import android.app.AlertDialog;
-import android.appwidget.AppWidgetManager;
-import android.appwidget.AppWidgetProviderInfo;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.content.Intent;
-import android.content.res.ColorStateList;
-import android.graphics.Bitmap;
-import android.graphics.Color;
-import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
-import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import java.util.HashMap;
-import java.util.Map;
-import java.util.function.IntConsumer;
+import org.json.JSONObject;
 
-public class MainActivity extends BaseActivity implements GridEditorView.Host {
-    private Config cfg;          // the layout being edited: portrait or landscape
-    private Config cfgP, cfgL;   // both layouts; the hide-stock switches always live in cfgP
+import java.util.ArrayList;
+import java.util.List;
+
+/** Dashboard: live preview of the lock screen plus the settings, grouped by topic. */
+public class MainActivity extends BaseActivity {
+    private Config cfg, cfgP, cfgL;
     private boolean land;
-    private Limits lim;
-    private GridEditorView preview;
-    private SnapSync snaps;
-    private TextView widgetInfo;
-    private LinearLayout backupsCard;
-    private boolean built;
-    private final Map<String, AppWidgetProviderInfo> infos = new HashMap<>();
-    private final Map<String, Drawable> previews = new HashMap<>();
-    private final Map<String, String> labels = new HashMap<>();
+    private LockPreview pv;
+    private FrameLayout wrap;
+    private float aspect = 2f; // long side / short side of the screen
+    private int slotW;
+    private TextView statWidgets, statGrid, statHidden, statusText;
+    private View statusDot;
+    private ObjectAnimator pulse;
+    private View rowGrid, rowHide, rowNotif, rowTasker, rowBackups, rowAppearance;
+
+    @Override
+    protected boolean isSubScreen() { return false; }
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         land = getSharedPreferences("lockeditor_ui", MODE_PRIVATE).getBoolean("editLand", false);
         loadConfigs();
-        lim = Limits.load(this);
-        for (AppWidgetProviderInfo i : AppWidgetManager.getInstance(this).getInstalledProviders())
-            infos.put(i.provider.flattenToString(), i);
-        snaps = new SnapSync(this, 4000, () -> { if (preview != null) preview.invalidate(); });
         buildUi();
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (built) { // widgets may have changed in the editor, or a backup was restored
-            loadConfigs();
-            preview.setConfig(cfg);
-            refreshInfo();
-        }
-        snaps.start();
-        // re-read on every resume: picks up a changed wallpaper
-        WallpaperLoader.load(this, bmp -> { if (bmp != null && preview != null) preview.setWallpaper(bmp); });
-    }
-
-    @Override
-    protected void onPause() {
-        snaps.stop();
-        super.onPause();
     }
 
     private void loadConfigs() {
@@ -76,109 +48,94 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
         cfg = land ? cfgL : cfgP;
     }
 
-    private void save() {
-        ConfigStore.saveLayout(this, cfgP, false);
-        if (land) ConfigStore.saveLayout(this, cfgL, true); // only once the landscape layout is being edited
-        if (preview != null) preview.invalidate();
-        refreshInfo();
+    @Override
+    protected void onResume() {
+        super.onResume();
+        loadConfigs();
+        pv.view.setConfig(cfg);
+        pv.start();
+        refresh();
     }
 
-    private void refreshInfo() {
-        if (widgetInfo != null) {
-            int n = cfg.widgets.size();
-            widgetInfo.setText(n + (n == 1 ? " widget" : " widgets"));
-        }
-        if (backupsCard != null) {
-            TextView s = backupsCard.findViewWithTag("sub");
-            if (s != null) s.setText(BackupStore.list(this).size() + " saved");
-        }
+    @Override
+    protected void onPause() {
+        pv.stop();
+        if (pulse != null) pulse.cancel();
+        super.onPause();
     }
 
-    // ---------- building blocks ----------
-    private void openEditor() {
-        startActivity(new Intent(this, EditorActivity.class).putExtra("land", land));
+    // ---------- helpers ----------
+    private void setSub(View row, String s) {
+        TextView t = row.findViewWithTag("sub");
+        if (t != null) t.setText(s);
     }
 
-    /** One half of the portrait / landscape switch above the preview. */
-    private TextView segment(String label, boolean selected) {
-        TextView t = text(label, 12, selected ? Color.WHITE : ui.txt, true);
-        t.setGravity(Gravity.CENTER);
-        t.setBackground(rounded(selected ? ui.acc : ui.track, 17));
-        t.setOnClickListener(v -> {
-            boolean wantLand = label.equals("Landscape");
-            if (wantLand == land) return;
-            getSharedPreferences("lockeditor_ui", MODE_PRIVATE).edit().putBoolean("editLand", wantLand).apply();
-            land = wantLand;
-            recreate();
+    private int hiddenCount() {
+        boolean[] f = {cfgP.hideClock, cfgP.hideDate, cfgP.hideNotifs, cfgP.hideShortcuts,
+                cfgP.hideLockIcon, cfgP.hideHints, cfgP.hideCarrier, cfgP.hideStatusBar};
+        int n = 0;
+        for (boolean x : f) if (x) n++;
+        return n;
+    }
+
+    private static String themeName(int m) { return m == Ui.LIGHT ? "Light" : m == Ui.DARK ? "Dark" : "Follow system"; }
+
+    private void refresh() {
+        statWidgets.setText(String.valueOf(cfg.widgets.size()));
+        statGrid.setText(cfg.rows + " × " + cfg.cols);
+        int h = hiddenCount();
+        statHidden.setText(h == 0 ? "None" : h + " hidden");
+        setSub(rowGrid, cfg.rows + " × " + cfg.cols + " grid · insets " + cfg.insetTop + " / " + cfg.insetBottom + " dp");
+        setSub(rowHide, h == 0 ? "Nothing hidden" : h + (h == 1 ? " element hidden" : " elements hidden"));
+        boolean styled = cfgP.notifBg || cfgP.notifText != 0 || cfgP.notifRadius > 0;
+        setSub(rowNotif, (styled ? "Custom card style" : "Stock cards") + " · " + (cfg.notifMode == 1 ? "Reflow" : "Stretch"));
+        setSub(rowTasker, ExternalControl.allowed(this) ? "Tasker plugin and intents on" : "External control off");
+        int n = BackupStore.list(this).size();
+        setSub(rowBackups, n == 0 ? "No backups yet" : n + (n == 1 ? " backup saved" : " backups saved"));
+        setSub(rowAppearance, themeName(Ui.mode(this)));
+        JSONObject hook = ConfigStore.flags(this).optJSONObject("hook");
+        boolean ok = hook != null;
+        statusText.setText(ok ? "Active" : "Not connected");
+        ((GradientDrawable) statusDot.getBackground()).setColor(ok ? C_GREEN : C_AMBER);
+        if (pulse != null) pulse.cancel();
+        statusDot.setAlpha(1f);
+        if (ok) pulse = Anim.pulse(statusDot);
+    }
+
+    private int prevW() { return slotW; }
+    private int prevH() { return Math.round(land ? slotW / aspect : slotW * aspect); }
+
+    private void animatePreviewSize() {
+        final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wrap.getLayoutParams();
+        final int w0 = lp.width, h0 = lp.height, w1 = prevW(), h1 = prevH();
+        ValueAnimator va = ValueAnimator.ofFloat(0f, 1f);
+        va.setDuration(280);
+        va.addUpdateListener(a -> {
+            float f = (float) a.getAnimatedValue();
+            lp.width = Math.round(w0 + (w1 - w0) * f);
+            lp.height = Math.round(h0 + (h1 - h0) * f);
+            wrap.setLayoutParams(lp);
         });
-        return t;
+        va.start();
     }
 
-    private LinearLayout actionCard(String title, String sub, View.OnClickListener l) {
-        LinearLayout c = card(null);
-        c.setPadding(dp(CARD_PAD), dp(12), dp(CARD_PAD), dp(12));
-        c.setOnClickListener(l);
-        c.addView(text(title, 14, ui.txt, true));
-        TextView s = text(sub, 12, ui.sub, false);
-        s.setTag("sub");
-        c.addView(s);
-        return c;
+    private void openSection(String s) {
+        go(new Intent(this, SettingsActivity.class).putExtra("section", s));
     }
 
-    private TextView circleBtn(String s, View.OnClickListener l) {
-        TextView t = text(s, 20, ui.acc, true);
-        t.setGravity(Gravity.CENTER);
-        t.setBackground(rounded(ui.track, 20));
-        t.setOnClickListener(l);
-        t.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
-        return t;
-    }
-
-    /** Label on top, [-] value [+] below: fits a half-width card. */
-    private View stepper(String label, int init, int min, int max, IntConsumer cb) {
-        final int[] val = {Math.max(min, Math.min(max, init))};
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(2), 0, dp(6));
-        box.addView(text(label, 12, ui.sub, false));
+    private LinearLayout statRow(int iconRes, String label, TextView value) {
         LinearLayout r = new LinearLayout(this);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        final TextView v = text(String.valueOf(val[0]), 17, ui.txt, true);
-        v.setGravity(Gravity.CENTER);
-        r.addView(circleBtn("−", x -> { if (val[0] > min) { val[0]--; v.setText(String.valueOf(val[0])); cb.accept(val[0]); } }));
-        r.addView(v, new LinearLayout.LayoutParams(0, -2, 1f));
-        r.addView(circleBtn("+", x -> { if (val[0] < max) { val[0]++; v.setText(String.valueOf(val[0])); cb.accept(val[0]); } }));
-        box.addView(r);
-        return box;
-    }
-
-    /** Label and value on one line, slider below it. */
-    private View slider(String label, int init, int min, int max, String unit, IntConsumer cb) {
-        int start = Math.max(min, Math.min(max, init));
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(0, dp(4), 0, 0);
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        final TextView val = text(start + unit, 12, ui.sub, false);
-        head.addView(text(label, 13, ui.txt, false), new LinearLayout.LayoutParams(0, -2, 1f));
-        head.addView(val);
-        SeekBar s = new SeekBar(this);
-        s.setMax(max - min);
-        s.setProgress(start - min);
-        s.setProgressTintList(ColorStateList.valueOf(ui.acc));
-        s.setThumbTintList(ColorStateList.valueOf(ui.acc));
-        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar sb, int p, boolean user) {
-                val.setText((p + min) + unit);
-                if (user) cb.accept(p + min);
-            }
-            @Override public void onStartTrackingTouch(SeekBar sb) { }
-            @Override public void onStopTrackingTouch(SeekBar sb) { save(); }
-        });
-        box.addView(head);
-        box.addView(s, new LinearLayout.LayoutParams(-1, dp(32)));
-        return box;
+        r.setPadding(0, dp(6), 0, dp(6));
+        r.addView(icon(iconRes, ui.sub, 18));
+        TextView l = text(label, 13, ui.sub, false);
+        l.setPadding(dp(10), 0, 0, 0);
+        r.addView(l, new LinearLayout.LayoutParams(0, -2, 1f));
+        value.setTextSize(14);
+        value.setTextColor(ui.txt);
+        value.setTypeface(value.getTypeface(), android.graphics.Typeface.BOLD);
+        r.addView(value);
+        return r;
     }
 
     // ---------- screen ----------
@@ -188,323 +145,143 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
         scroll.setFillViewport(true);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(PAD), dp(28), dp(PAD), dp(PAD));
+        root.setPadding(dp(PAD), dp(22), dp(PAD), dp(28));
         scroll.addView(root);
+        List<View> reveal = new ArrayList<>();
 
-        TextView title = text("Lock Editor", 30, ui.txt, true);
-        title.setPadding(dp(6), 0, 0, dp(14));
-        root.addView(title);
+        // ---- top bar: logo, title, status ----
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(2), 0, 0, dp(16));
+        top.addView(badge(R.drawable.ic_lock, ui.acc), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(dp(12), 0, dp(8), 0);
+        titles.addView(text("Lock Editor", 22, ui.txt, true));
+        titles.addView(text("Design your lock screen", 12, ui.sub, false));
+        top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+        LinearLayout pill = new LinearLayout(this);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(11), dp(7), dp(12), dp(7));
+        pill.setBackground(outlined(ui.card, 16, ui.line));
+        statusDot = new View(this);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(C_AMBER);
+        statusDot.setBackground(dot);
+        pill.addView(statusDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
+        statusText = text("", 12, ui.txt, true);
+        statusText.setPadding(dp(7), 0, 0, 0);
+        pill.addView(statusText);
+        pill.setOnClickListener(v -> go(new Intent(this, SetupActivity.class)));
+        Anim.press(pill);
+        top.addView(pill);
+        root.addView(top);
+        reveal.add(top);
 
-        // quick actions: setup check + backups
-        LinearLayout quick = new LinearLayout(this);
-        LinearLayout setupCard = actionCard("Setup check", "Verify everything works",
-                v -> startActivity(new Intent(this, SetupActivity.class)));
-        backupsCard = actionCard("Backups", "", v -> startActivity(new Intent(this, BackupsActivity.class)));
-        LinearLayout.LayoutParams q1 = new LinearLayout.LayoutParams(0, -2, 1f);
-        q1.rightMargin = dp(GAP / 2);
-        LinearLayout.LayoutParams q2 = new LinearLayout.LayoutParams(0, -2, 1f);
-        q2.leftMargin = dp(GAP / 2);
-        quick.addView(setupCard, q1);
-        quick.addView(backupsCard, q2);
-        put(root, quick);
-
-        // two columns; cards inside each column take the height of their content
-        LinearLayout cols = new LinearLayout(this);
-        cols.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout left = new LinearLayout(this), right = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        right.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, -2, 1f);
-        llp.rightMargin = dp(GAP / 2);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, -2, 1f);
-        rlp.leftMargin = dp(GAP / 2);
-        cols.addView(left, llp);
-        cols.addView(right, rlp);
-        root.addView(cols);
-
-        // ---- left top: lock screen preview (tap = edit) ----
-        LinearLayout pc = card("Lock screen");
+        // ---- hero: live preview + quick facts + edit ----
         DisplayMetrics real = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(real);
-        int colW = (getResources().getDisplayMetrics().widthPixels - 2 * dp(PAD) - dp(GAP)) / 2;
-        int innerW = colW - 2 * dp(CARD_PAD);
-        float aspect = Math.max(real.widthPixels, real.heightPixels) / (float) Math.max(1, Math.min(real.widthPixels, real.heightPixels));
-        int innerH = Math.round(land ? innerW / aspect : innerW * aspect);
-        preview = new GridEditorView(this);
-        preview.setHost(this);
-        preview.setLight(!ui.dark);
-        preview.setInteractive(false);
-        preview.setMarginDp(0);
-        preview.setCornerDp(16);
-        preview.setLandscape(land);
-        preview.setConfig(cfg);
-        LinearLayout seg = new LinearLayout(this);
-        seg.addView(segment("Portrait", !land), new LinearLayout.LayoutParams(0, dp(34), 1f));
-        seg.addView(segment("Landscape", land), new LinearLayout.LayoutParams(0, dp(34), 1f));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
-        slp.bottomMargin = dp(8);
-        pc.addView(seg, slp);
-        FrameLayout wrap = new FrameLayout(this); // preview does not consume touches, so the wrapper gets the tap
-        wrap.addView(preview, new FrameLayout.LayoutParams(-1, -1));
+        aspect = Math.max(real.widthPixels, real.heightPixels) / (float) Math.max(1, Math.min(real.widthPixels, real.heightPixels));
+        int inner = getResources().getDisplayMetrics().widthPixels - 2 * dp(PAD) - 2 * dp(14);
+        slotW = Math.round(inner * 0.47f);
+        int slotH = Math.round(slotW * aspect);
+
+        LinearLayout hero = new LinearLayout(this);
+        hero.setBackground(outlined(ui.card, 24, ui.line));
+        hero.setPadding(dp(14), dp(14), dp(14), dp(14));
+        hero.setBaselineAligned(false);
+
+        FrameLayout slot = new FrameLayout(this);
+        pv = new LockPreview(this, !ui.dark, land, cfg);
+        wrap = new FrameLayout(this);
+        wrap.addView(pv.view, new FrameLayout.LayoutParams(-1, -1));
         wrap.setOnClickListener(v -> openEditor());
-        pc.addView(wrap, new LinearLayout.LayoutParams(innerW, innerH));
-        widgetInfo = text("", 12, ui.sub, false);
-        widgetInfo.setGravity(Gravity.CENTER);
-        widgetInfo.setPadding(0, dp(8), 0, dp(8));
-        pc.addView(widgetInfo, new LinearLayout.LayoutParams(-1, -2));
-        TextView edit = button("Edit layout", true, v -> openEditor());
-        edit.setTextSize(14);
-        pc.addView(edit, new LinearLayout.LayoutParams(-1, dp(44)));
-        put(left, pc);
+        Anim.press(wrap);
+        slot.addView(wrap, new FrameLayout.LayoutParams(prevW(), prevH(), Gravity.CENTER));
+        hero.addView(slot, new LinearLayout.LayoutParams(slotW, slotH));
 
-        // ---- left bottom: hide stock elements ----
-        LinearLayout hc = card("Hide stock");
-        hc.addView(switchRow("Clock", cfgP.hideClock, v -> { cfgP.hideClock = v; save(); }));
-        hc.addView(switchRow("Date", cfgP.hideDate, v -> { cfgP.hideDate = v; save(); }));
-        hc.addView(switchRow("Notifications", cfgP.hideNotifs, v -> { cfgP.hideNotifs = v; save(); }));
-        hc.addView(switchRow("Shortcuts", cfgP.hideShortcuts, v -> { cfgP.hideShortcuts = v; save(); }));
-        hc.addView(switchRow("Lock icon", cfgP.hideLockIcon, v -> { cfgP.hideLockIcon = v; save(); }));
-        hc.addView(switchRow("Hints", cfgP.hideHints, v -> { cfgP.hideHints = v; save(); }));
-        hc.addView(switchRow("Carrier name", cfgP.hideCarrier, v -> { cfgP.hideCarrier = v; save(); }));
-        hc.addView(switchRow("Status bar", cfgP.hideStatusBar, v -> { cfgP.hideStatusBar = v; save(); }));
-        put(left, hc);
+        LinearLayout side = new LinearLayout(this);
+        side.setOrientation(LinearLayout.VERTICAL);
+        side.setPadding(dp(14), 0, 0, 0);
+        Segmented seg = new Segmented(this, ui, new String[]{"Portrait", "Landscape"}, land ? 1 : 0, i -> {
+            land = i == 1;
+            getSharedPreferences("lockeditor_ui", MODE_PRIVATE).edit().putBoolean("editLand", land).apply();
+            cfg = land ? cfgL : cfgP;
+            pv.view.setLandscape(land);
+            pv.view.setConfig(cfg);
+            animatePreviewSize();
+            refresh();
+        });
+        side.addView(seg, new LinearLayout.LayoutParams(-1, dp(40)));
+        TextView lbl = text("LAYOUT", 11, ui.sub, true);
+        lbl.setLetterSpacing(0.1f);
+        lbl.setPadding(dp(2), dp(16), 0, dp(4));
+        side.addView(lbl);
+        statWidgets = new TextView(this);
+        statGrid = new TextView(this);
+        statHidden = new TextView(this);
+        side.addView(statRow(R.drawable.ic_widgets, "Widgets", statWidgets));
+        side.addView(statRow(R.drawable.ic_grid, "Grid", statGrid));
+        side.addView(statRow(R.drawable.ic_eye_off, "Hidden", statHidden));
+        side.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1f));
+        side.addView(primaryButton("Edit layout", R.drawable.ic_edit, v -> openEditor()), new LinearLayout.LayoutParams(-1, dp(48)));
+        hero.addView(side, new LinearLayout.LayoutParams(0, -1, 1f));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.bottomMargin = dp(20);
+        root.addView(hero, hlp);
+        reveal.add(hero);
 
-        // ---- right top: grid and area ----
-        LinearLayout gc = card("Grid and area");
-        gc.addView(stepper("Rows", cfg.rows, lim.min[Limits.ROWS], lim.max[Limits.ROWS], v -> { cfg.rows = v; cfg.clamp(); save(); }));
-        gc.addView(stepper("Columns", cfg.cols, lim.min[Limits.COLS], lim.max[Limits.COLS], v -> { cfg.cols = v; cfg.clamp(); save(); }));
-        gc.addView(slider("Top inset", cfg.insetTop, lim.min[Limits.ITOP], lim.max[Limits.ITOP], "dp", v -> { cfg.insetTop = v; preview.invalidate(); }));
-        gc.addView(slider("Bottom inset", cfg.insetBottom, lim.min[Limits.IBOT], lim.max[Limits.IBOT], "dp", v -> { cfg.insetBottom = v; preview.invalidate(); }));
-        put(right, gc);
+        // ---- Customize ----
+        root.addView(groupTitle("Customize"));
+        reveal.add(root.getChildAt(root.getChildCount() - 1));
+        LinearLayout c1 = listCard();
+        rowGrid = navRow(R.drawable.ic_grid, C_BLUE, "Grid & area", "", v -> openSection("grid"));
+        rowHide = navRow(R.drawable.ic_eye_off, C_PURPLE, "Hide stock elements", "", v -> openSection("hide"));
+        rowNotif = navRow(R.drawable.ic_bell, C_AMBER, "Notifications", "", v -> openSection("notif"));
+        addRow(c1, rowGrid);
+        addRow(c1, rowHide);
+        addRow(c1, rowNotif);
+        put(root, c1);
+        reveal.add(c1);
 
-        // ---- right middle: notification list ----
-        LinearLayout nc = card("Notification list");
-        nc.addView(slider("Width", cfg.notifW, lim.min[Limits.NW], lim.max[Limits.NW], "%", v -> cfg.notifW = v));
-        nc.addView(slider("Height", cfg.notifH, lim.min[Limits.NH], lim.max[Limits.NH], "%", v -> cfg.notifH = v));
-        nc.addView(slider("Left / right", cfg.notifDx, lim.min[Limits.NDX], lim.max[Limits.NDX], "dp", v -> cfg.notifDx = v));
-        nc.addView(slider("Up / down", cfg.notifDy, lim.min[Limits.NDY], lim.max[Limits.NDY], "dp", v -> cfg.notifDy = v));
-        nc.addView(tapRow("Size mode: " + (cfg.notifMode == 1 ? "Reflow" : "Stretch"), v -> {
-            cfg.notifMode = cfg.notifMode == 1 ? 0 : 1;
-            save();
-            recreate();
-        }));
-        nc.addView(slider("Max (0 = auto)", cfg.notifMax, 0, 12, "", v -> cfg.notifMax = v));
-        boolean styled = cfgP.notifBg || cfgP.notifText != 0 || cfgP.notifRadius > 0;
-        nc.addView(tapRow("Card style: " + (styled ? "Custom" : "Stock"), v ->
-                NotifBgDialog.show(this, cfgP.notifBg, cfgP.notifBgColor, cfgP.notifRadius, cfgP.notifText,
-                        (custom, argb, radius, textMode) -> {
-                            for (Config c : new Config[]{cfgP, cfgL}) {
-                                c.notifBg = custom;
-                                c.notifBgColor = argb;
-                                c.notifRadius = radius;
-                                c.notifText = textMode;
-                            }
-                            save();
-                            recreate();
-                        })));
-        nc.addView(tapRow("Reset", v -> {
-            cfg.notifW = 100; cfg.notifH = 100; cfg.notifDx = 0; cfg.notifDy = 0;
-            save();
-            recreate();
-        }));
-        put(right, nc);
+        // ---- Automate & protect ----
+        root.addView(groupTitle("Automate & protect"));
+        reveal.add(root.getChildAt(root.getChildCount() - 1));
+        LinearLayout c2 = listCard();
+        rowTasker = navRow(R.drawable.ic_bolt, C_GREEN, "Tasker & intents", "", v -> openSection("automation"));
+        rowBackups = navRow(R.drawable.ic_cloud, C_TEAL, "Backups", "", v -> go(new Intent(this, BackupsActivity.class)));
+        addRow(c2, rowTasker);
+        addRow(c2, rowBackups);
+        put(root, c2);
+        reveal.add(c2);
 
-        // ---- right bottom: tools ----
-        LinearLayout tc = card("Tools");
-        tc.addView(tapRow("Status log", v -> showLog()));
-        tc.addView(switchRow("Debug marker", cfgP.debug, v -> { cfgP.debug = v; save(); }));
-        tc.addView(tapRow("Theme: " + themeName(Ui.mode(this)), v -> showTheme()));
-        tc.addView(tapRow("Tasker & intents", v -> showExternal()));
-        tc.addView(tapRow("Restart SystemUI", v -> runRoot("killall com.android.systemui", "Restarting SystemUI")));
-        tc.addView(tapRow("Safe mode", v -> showSafeMode()));
-        tc.addView(tapRow("Grant widget access", v -> runRoot("cmd appwidget grantbind --package com.android.systemui", "Done")));
-        tc.addView(tapRow("Advanced", v -> showAdvanced()));
-        put(right, tc);
+        // ---- App ----
+        root.addView(groupTitle("App"));
+        reveal.add(root.getChildAt(root.getChildCount() - 1));
+        LinearLayout c3 = listCard();
+        rowAppearance = navRow(R.drawable.ic_contrast, C_PINK, "Appearance", "", v -> openSection("appearance"));
+        addRow(c3, rowAppearance);
+        addRow(c3, navRow(R.drawable.ic_check, C_RED, "Setup check", "Verify that everything works",
+                v -> go(new Intent(this, SetupActivity.class))));
+        addRow(c3, navRow(R.drawable.ic_wrench, C_GRAY, "Tools & advanced", "Status log, restart, safe mode, limits",
+                v -> openSection("tools")));
+        put(root, c3);
+        reveal.add(c3);
+
+        String ver = "";
+        try { ver = " v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Throwable ignored) { }
+        TextView foot = text("Lock Editor" + ver + " · LSPosed module", 11, ui.sub, false);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(0, dp(8), 0, 0);
+        root.addView(foot, new LinearLayout.LayoutParams(-1, -2));
 
         setContentView(scroll);
-        built = true;
-        refreshInfo();
+        refresh();
+        Anim.staggerIn(reveal, 40, 55);
     }
 
-    // ---------- dialogs ----------
-    private AlertDialog.Builder dialog() { return new AlertDialog.Builder(this, ui.dialogTheme()); }
-
-    private static String themeName(int m) {
-        return m == Ui.LIGHT ? "Light" : m == Ui.DARK ? "Dark" : "System";
+    private void openEditor() {
+        go(new Intent(this, EditorActivity.class).putExtra("land", land));
     }
-
-    private void showExternal() {
-        String help = "Tasker plugin: Action > Plugin > Lock Editor. Choose to turn a widget on, off or toggle it, "
-                + "or to switch to a saved layout (a backup). Widgets are found by the name you give them in the editor "
-                + "(Rename), by their label, or by \"all\".\n\n"
-                + "Without the plugin, use Action > System > Send Intent:\n"
-                + "Action: com.lockeditor.rs118.action.WIDGET\n"
-                + "Package: com.lockeditor.rs118\n"
-                + "Target: Broadcast Receiver\n"
-                + "Extra: widget:Clock\n"
-                + "Extra: state:off   (on / off / toggle)\n\n"
-                + "Layouts: Action com.lockeditor.rs118.action.LAYOUT, Extra layout:<backup name>.\n\n"
-                + "Open Lock Editor once after installing so Android lets it receive these.";
-        TextView t = text(help, 12, ui.txt, false);
-        t.setTextIsSelectable(true);
-        t.setPadding(dp(20), dp(8), dp(20), dp(8));
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(t);
-        View sw = switchRow("Allow external control", ExternalControl.allowed(this), on -> ExternalControl.setAllowed(this, on));
-        sw.setPadding(dp(20), 0, dp(20), 0);
-        box.addView(sw);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box);
-        dialog().setTitle("Tasker & intents").setView(sv).setPositiveButton("Close", null).show();
-    }
-
-    private void showSafeMode() {
-        new Thread(() -> {
-            final boolean on = SafeMode.isOn(this);
-            runOnUiThread(() -> dialog().setTitle("Safe mode: " + (on ? "ON" : "off"))
-                    .setMessage(on
-                            ? "Lock Editor is not changing SystemUI at all. Turn it off to bring your lock screen layout back (SystemUI restarts)."
-                            : "Turn it on to stop Lock Editor from changing SystemUI (SystemUI restarts).\n\n"
-                            + "It also turns itself on if SystemUI restarts 5 times within 90 seconds, which means something is crashing it.\n\n"
-                            + "Without this app: create or delete the file lockeditor_safe in SystemUI's data folder "
-                            + "(/data/user/0/com.android.systemui) with root or adb, then restart SystemUI.")
-                    .setPositiveButton(on ? "Turn off" : "Turn on", (x, w) -> new Thread(() -> {
-                        boolean ok = SafeMode.setOn(this, !on);
-                        runOnUiThread(() -> Toast.makeText(this, ok ? (on ? "Safe mode off" : "Safe mode on")
-                                : "Root command failed (is root granted to Lock Editor?)", Toast.LENGTH_SHORT).show());
-                    }).start())
-                    .setNegativeButton("Cancel", null).show());
-        }).start();
-    }
-
-    private void showTheme() {
-        final String[] names = {"System default", "Light", "Dark"};
-        dialog().setTitle("Theme").setSingleChoiceItems(names, Ui.mode(this), (dlg, which) -> {
-            Ui.setMode(this, which);
-            dlg.dismiss();
-            recreate();
-        }).setNegativeButton("Cancel", null).show();
-    }
-
-    private void showLog() {
-        String log = ConfigStore.readLog(this);
-        if (log.isEmpty()) log = "(empty)\n\nThe SystemUI hook has not reported anything.\n"
-                + "Check: module enabled in LSPosed with scopes System UI and System Framework, phone rebooted, then lock and unlock once.";
-        TextView t = text(log, 11, ui.txt, false);
-        t.setTextIsSelectable(true);
-        t.setPadding(dp(16), dp(8), dp(16), dp(8));
-        ScrollView sv = new ScrollView(this);
-        sv.addView(t);
-        dialog().setTitle("SystemUI status").setView(sv)
-                .setPositiveButton("Close", null)
-                .setNeutralButton("Clear", (x, w) -> ConfigStore.clearLog(this)).show();
-    }
-
-    private void showAdvanced() {
-        final EditText[][] f = new EditText[Limits.N][2];
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(8), dp(20), dp(8));
-        TextView hint = text("Set the minimum and maximum of every slider, and of rows and columns.", 12, ui.sub, false);
-        hint.setPadding(0, 0, 0, dp(8));
-        box.addView(hint);
-        for (int i = 0; i < Limits.N; i++) {
-            box.addView(text(Limits.NAMES[i], 13, ui.txt, true));
-            LinearLayout r = new LinearLayout(this);
-            for (int k = 0; k < 2; k++) {
-                EditText e = new EditText(this);
-                e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED);
-                e.setHint(k == 0 ? "Min" : "Max");
-                e.setText(String.valueOf(k == 0 ? lim.min[i] : lim.max[i]));
-                e.setTextSize(15);
-                f[i][k] = e;
-                r.addView(e, new LinearLayout.LayoutParams(0, -2, 1f));
-            }
-            box.addView(r);
-        }
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box);
-        final AlertDialog dlg = dialog()
-                .setTitle("Advanced: limits").setView(sv)
-                .setPositiveButton("Save", null).setNegativeButton("Cancel", null)
-                .setNeutralButton("Defaults", null).create();
-        dlg.show();
-        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-            Limits def = new Limits();
-            for (int i = 0; i < Limits.N; i++) {
-                f[i][0].setText(String.valueOf(def.min[i]));
-                f[i][1].setText(String.valueOf(def.max[i]));
-            }
-        });
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            Limits n = new Limits();
-            for (int i = 0; i < Limits.N; i++) {
-                try {
-                    n.min[i] = Integer.parseInt(f[i][0].getText().toString().trim());
-                    n.max[i] = Integer.parseInt(f[i][1].getText().toString().trim());
-                } catch (NumberFormatException ex) {
-                    Toast.makeText(this, Limits.NAMES[i] + ": enter whole numbers", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                boolean needsPositive = i <= Limits.COLS;
-                boolean noNeg = i == Limits.ITOP || i == Limits.IBOT;
-                if (n.min[i] >= n.max[i] || (needsPositive && n.min[i] < 1) || (noNeg && n.min[i] < 0)
-                        || ((i == Limits.NW || i == Limits.NH) && n.min[i] < 10) || (needsPositive && n.max[i] > 200)) {
-                    Toast.makeText(this, Limits.NAMES[i] + ": min must be below max and in a sensible range", Toast.LENGTH_LONG).show();
-                    return;
-                }
-            }
-            lim = n;
-            lim.save(this);
-            cfg.rows = lim.clamp(Limits.ROWS, cfg.rows);
-            cfg.cols = lim.clamp(Limits.COLS, cfg.cols);
-            cfg.notifW = lim.clamp(Limits.NW, cfg.notifW);
-            cfg.notifH = lim.clamp(Limits.NH, cfg.notifH);
-            cfg.notifDx = lim.clamp(Limits.NDX, cfg.notifDx);
-            cfg.notifDy = lim.clamp(Limits.NDY, cfg.notifDy);
-            cfg.insetTop = lim.clamp(Limits.ITOP, cfg.insetTop);
-            cfg.insetBottom = lim.clamp(Limits.IBOT, cfg.insetBottom);
-            cfg.clamp();
-            save();
-            dlg.dismiss();
-            recreate();
-        });
-    }
-
-    private void runRoot(final String cmd, final String okMsg) {
-        new Thread(() -> {
-            boolean ok = cmd.startsWith("cmd appwidget grantbind") ? RootUtil.grantBind() : RootUtil.run(cmd);
-            runOnUiThread(() -> Toast.makeText(this, ok ? okMsg : "Root command failed (is root granted to Lock Editor?)",
-                    Toast.LENGTH_SHORT).show());
-        }).start();
-    }
-
-    // ---------- GridEditorView.Host ----------
-    @Override public Drawable preview(String p) {
-        Drawable dr = previews.get(p);
-        if (dr == null) {
-            AppWidgetProviderInfo i = infos.get(p);
-            if (i != null) {
-                try { dr = i.loadPreviewImage(this, 0); } catch (Throwable ignored) { }
-                if (dr == null) try { dr = i.loadIcon(this, 0); } catch (Throwable ignored) { }
-            }
-            if (dr != null) previews.put(p, dr);
-        }
-        return dr;
-    }
-
-    @Override public String label(String p) {
-        String l = labels.get(p);
-        if (l == null) {
-            AppWidgetProviderInfo i = infos.get(p);
-            l = i != null ? i.loadLabel(getPackageManager()) : p;
-            labels.put(p, l);
-        }
-        return l;
-    }
-
-    @Override public Bitmap snapshot(String uid) { return snaps != null ? snaps.get(uid) : null; }
-    @Override public void onChanged() { }
-    @Override public void onSelected(Config.Widget w) { }
 }
