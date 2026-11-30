@@ -13,7 +13,11 @@ public class MainHook implements IXposedHookLoadPackage {
             if ("android".equals(lp.packageName)) {
                 SystemHooks.install(lp.classLoader);
             } else if ("com.android.systemui".equals(lp.packageName)) {
-                String dir = lp.appInfo != null ? lp.appInfo.dataDir : null;
+                String dir = null; // the stub has no Android types, so read LoadPackageParam.appInfo by reflection
+                try {
+                    Object ai = lp.getClass().getField("appInfo").get(lp);
+                    if (ai instanceof android.content.pm.ApplicationInfo) dir = ((android.content.pm.ApplicationInfo) ai).dataDir;
+                } catch (Throwable ignored) { }
                 if (SafeMode.startupSkip(dir)) { // safe mode, or SystemUI is crash-looping
                     XposedBridge.log("[LockEditor] safe mode: no hooks installed in SystemUI");
                     return;
