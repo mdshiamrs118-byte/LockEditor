@@ -103,6 +103,13 @@ public class SetupActivity extends BaseActivity {
                     : new Check("Root access", FAIL, "Not granted. Open your root manager and allow Lock Editor. "
                     + "Needed for the wallpaper preview, widget permission and restarting SystemUI."));
 
+            // safe mode
+            boolean safe = root && SafeMode.isOn(this);
+            if (!root) out.add(new Check("Safe mode", UNKNOWN, "Needs root to check."));
+            else if (safe) out.add(new Check("Safe mode", WARN, "Safe mode is ON: Lock Editor changes nothing in SystemUI.")
+                    .fix("Turn off", () -> rootAction(SafeMode.offCommand(this), "Safe mode off")));
+            else out.add(new Check("Safe mode", OK, "Off. It switches on by itself if SystemUI restarts 5 times within 90 s."));
+
             // 2 SystemUI hook
             String hook = val(f, "hook");
             if (hook != null) {

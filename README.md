@@ -34,6 +34,14 @@ Until a landscape layout is saved, landscape uses the portrait one. Whether the 
 - Widgets are found by the name set with **Rename** in the editor, their label, their id, or `all`.
 - Tools > Tasker & intents has the help text and a switch to turn external control off.
 
+## Card style (notification cards)
+Notification list card > Card style, or the notification panel in the editor: custom background colour and opacity (replaces the original
+background, it is not drawn on top of it), corner radius, and text colour (stock / auto / light / dark). Applies on the lock screen only.
+
+## Safe mode
+Tools > Safe mode (needs root) makes Lock Editor install no hooks in SystemUI. It switches on by itself when SystemUI restarts 5 times within 90 s.
+By hand: create / delete `lockeditor_safe` in `/data/user/0/com.android.systemui`, then restart SystemUI.
+
 ## Backups
 Backups list: new, restore (saves the current state first), rename, delete, export to a .json file, import from a file.
 

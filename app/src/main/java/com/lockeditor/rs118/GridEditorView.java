@@ -369,13 +369,16 @@ public class GridEditorView extends View {
             float[] bx = reflow ? notifBoxRef(r) : r;
             float m = 12 * den, cardH = 64 * den, gap = 8 * den;
             int limit = cfg.notifMax > 0 ? cfg.notifMax : 6;
+            float cr = (cfg.notifBg && cfg.notifRadius > 0 ? cfg.notifRadius : 10) * dp;
+            int tcol = Config.notifTextColor(cfg.notifText, cfg.notifBg, cfg.notifBgColor);
+            int bar = tcol != 0 ? ((tcol & 0xFFFFFF) | 0xAA000000) : 0x66000000;
             for (int i = 0; i < limit; i++) {
                 float top = bx[1] + m + i * (cardH + gap);
                 if (top + cardH > bx[3] - m) break;
                 float l = bx[0] + m, rr = bx[2] - m, w = rr - l;
                 paint.setColor(cfg.notifBg ? cfg.notifBgColor : (light ? 0x99FFFFFF : 0x55FFFFFF));
-                c.drawRoundRect(cardXf(reflow, l, top, rr, top + cardH, r), 10 * dp, 10 * dp, paint);
-                paint.setColor(0x66000000);
+                c.drawRoundRect(cardXf(reflow, l, top, rr, top + cardH, r), cr, cr, paint);
+                paint.setColor(bar);
                 c.drawRoundRect(cardXf(reflow, l + 16 * den, top + 14 * den, l + 16 * den + w * 0.35f, top + 24 * den, r), 3 * dp, 3 * dp, paint);
                 c.drawRoundRect(cardXf(reflow, l + 16 * den, top + 34 * den, l + 16 * den + w * 0.6f, top + 42 * den, r), 3 * dp, 3 * dp, paint);
             }

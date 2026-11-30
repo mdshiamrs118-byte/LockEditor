@@ -26,6 +26,8 @@ public class Config {
     public int notifDx, notifDy;           // dp offset of the notification list
     public boolean notifBg;                // custom notification card background (shared by both layouts)
     public int notifBgColor = 0xCC202124;  // ARGB of the custom background
+    public int notifRadius;                // card corner radius in dp, 0 = the stock corners (custom background only)
+    public int notifText;                  // notification text colour: 0 stock, 1 auto (by card colour), 2 light, 3 dark
     public int notifMode;                  // 0 = stretch (scale the list), 1 = reflow (resize the list, notifications keep their size)
     public int notifMax;                   // most notifications shown on the lock screen, 0 = stock behaviour
     /** List order is the layer order: the last widget is drawn on top. */
@@ -77,6 +79,22 @@ public class Config {
         debug = o.debug;
         notifBg = o.notifBg;
         notifBgColor = o.notifBgColor;
+        notifRadius = o.notifRadius;
+        notifText = o.notifText;
+    }
+
+    /** The colour notification text is forced to; 0 = leave it as it is. mode: 0 stock, 1 auto, 2 light, 3 dark. */
+    public static int notifTextColor(int mode, boolean customBg, int bgArgb) {
+        switch (mode) {
+            case 2: return 0xFFFFFFFF;
+            case 3: return 0xFF202124;
+            case 1: {
+                if (!customBg) return 0;
+                double lum = (0.299 * ((bgArgb >> 16) & 255) + 0.587 * ((bgArgb >> 8) & 255) + 0.114 * (bgArgb & 255)) / 255.0;
+                return lum > 0.55 ? 0xFF202124 : 0xFFFFFFFF;
+            }
+            default: return 0;
+        }
     }
 
     /** 1, 2.5, 0.25 ... without trailing zeros. */
@@ -98,7 +116,8 @@ public class Config {
                     .put("hideLockIcon", hideLockIcon).put("hideHints", hideHints)
                     .put("hideCarrier", hideCarrier).put("hideStatusBar", hideStatusBar)
                     .put("debug", debug).put("notifW", notifW).put("notifH", notifH).put("notifDx", notifDx).put("notifDy", notifDy)
-                    .put("notifBg", notifBg).put("notifBgColor", notifBgColor).put("notifMode", notifMode).put("notifMax", notifMax)
+                    .put("notifBg", notifBg).put("notifBgColor", notifBgColor)
+                    .put("notifRadius", notifRadius).put("notifText", notifText).put("notifMode", notifMode).put("notifMax", notifMax)
                     .put("insetTop", insetTop).put("insetBottom", insetBottom);
             JSONArray a = new JSONArray();
             for (Widget w : widgets) {
@@ -139,6 +158,8 @@ public class Config {
             c.notifDy = o.optInt("notifDy");
             c.notifBg = o.optBoolean("notifBg");
             c.notifBgColor = o.optInt("notifBgColor", 0xCC202124);
+            c.notifRadius = Math.max(0, o.optInt("notifRadius"));
+            c.notifText = Math.max(0, Math.min(3, o.optInt("notifText")));
             c.notifMode = o.optInt("notifMode");
             c.notifMax = Math.max(0, o.optInt("notifMax"));
             c.insetTop = o.optInt("insetTop");

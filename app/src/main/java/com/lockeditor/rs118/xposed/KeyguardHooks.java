@@ -30,7 +30,7 @@ import de.robv.android.xposed.XposedHelpers;
 /** All hooks that run inside com.android.systemui. */
 final class KeyguardHooks {
     static final String TAG = "[LockEditor] ";
-    static final String BUILD = "card-replace-2"; // shown in the Status log so you can tell which version SystemUI is running
+    static final String BUILD = "style-3"; // shown in the Status log so you can tell which version SystemUI is running
     static final Uri URI = Uri.parse(Config.URI);
     static final Handler MAIN = new Handler(Looper.getMainLooper());
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -105,6 +105,7 @@ final class KeyguardHooks {
                         lateDone = true; // a SystemUI view's class loader certainly sees SystemUI's classes
                         installNotifHooks(v.getClass().getClassLoader(), true);
                     }
+                    registerCardText(v);
                     if (n.equals("com.android.keyguard.KeyguardStatusView")) onStatusView((ViewGroup) v);
                     else if (n.equals("com.android.systemui.statusbar.phone.KeyguardBottomAreaView")) onBottomArea((ViewGroup) v);
                     else detectStock(v, n);
@@ -129,6 +130,47 @@ final class KeyguardHooks {
 
         // 3) notification hooks (hide on lock screen, max shown); retried with SystemUI's own class loader on the first view
         installNotifHooks(cl, false);
+
+        // 7) Text colour inside notification cards: swapped in just for the draw, SystemUI's own colours stay untouched
+        try {
+            XposedBridge.hookAllMethods(android.widget.TextView.class, "onDraw", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    try {
+                        if (!lockShown || !(p.thisObject instanceof android.widget.TextView)) return;
+                        android.widget.TextView tv = (android.widget.TextView) p.thisObject;
+                        if (!cardTexts.containsKey(tv)) return;
+                        Config c = cfg;
+                        int col = Config.notifTextColor(c.notifText, c.notifBg, c.notifBgColor);
+                        if (col == 0) return;
+                        if (!curTextTried) {
+                            curTextTried = true;
+                            curTextColor = findField(android.widget.TextView.class, "mCurTextColor");
+                            if (curTextColor == null) dlog("TextView.mCurTextColor not found (the text colour option won't work)");
+                        }
+                        if (curTextColor == null) return;
+                        int orig = curTextColor.getInt(tv);
+                        int nc = (orig & 0xFF000000) | (col & 0x00FFFFFF); // keeps each text's own alpha, so secondary text stays fainter
+                        if (nc == orig) return;
+                        curTextColor.setInt(tv, nc);
+                        savedTv = tv;
+                        savedTextColor = orig;
+                    } catch (Throwable ignored) { }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        if (savedTv != null && savedTv == p.thisObject) {
+                            curTextColor.setInt(savedTv, savedTextColor);
+                            savedTv = null;
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
 
         // 4) Widget taps on the lock screen: dismiss keyguard then launch
         try {
@@ -599,9 +641,13 @@ final class KeyguardHooks {
                 Object r = fRadii.get(v);
                 if (r instanceof float[] && ((float[]) r).length == 8) radii = (float[]) r;
             }
-            if (radii == null) {
+            float den = v.getResources().getDisplayMetrics().density;
+            if (c.notifRadius > 0) { // user-chosen corner radius for every card
                 radii = new float[8];
-                java.util.Arrays.fill(radii, 12 * v.getResources().getDisplayMetrics().density);
+                java.util.Arrays.fill(radii, c.notifRadius * den);
+            } else if (radii == null) {
+                radii = new float[8];
+                java.util.Arrays.fill(radii, 12 * den);
             }
             bgRect.set(0, top, w, bottom);
             bgPath.reset();
@@ -639,6 +685,26 @@ final class KeyguardHooks {
             d.clearColorFilter();
             for (int i = 0; i < shapes.size(); i++) setShapeColor(shapes.get(i), i == 0 ? c.notifBgColor : 0);
         } catch (Throwable ignored) { }
+    }
+
+    // ---------------- notification text colour ----------------
+    private static final Map<android.widget.TextView, Boolean> cardTexts =
+            Collections.synchronizedMap(new WeakHashMap<android.widget.TextView, Boolean>());
+    private static java.lang.reflect.Field curTextColor;
+    private static boolean curTextTried;
+    private static android.widget.TextView savedTv;
+    private static int savedTextColor;
+
+    /** Remembers text views that sit inside a notification row (checked once, when they attach). */
+    private static void registerCardText(View v) {
+        if (!(v instanceof android.widget.TextView)) return;
+        android.view.ViewParent p = v.getParent();
+        for (int i = 0; p != null && i < 14; i++, p = p.getParent()) {
+            if (p.getClass().getName().endsWith(".ExpandableNotificationRow")) {
+                cardTexts.put((android.widget.TextView) v, Boolean.TRUE);
+                return;
+            }
+        }
     }
 
     // ---------------- notification card background ----------------
@@ -781,6 +847,9 @@ final class KeyguardHooks {
         List<View> vs;
         synchronized (bgViews) { vs = new ArrayList<>(bgViews.keySet()); }
         for (View v : vs) applyNotifBg(v);
+        List<View> ts;
+        synchronized (cardTexts) { ts = new ArrayList<View>(cardTexts.keySet()); }
+        for (View t : ts) t.invalidate();
     }
 
     static void setLockShown(boolean shown) {

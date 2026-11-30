@@ -289,15 +289,19 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
             recreate();
         }));
         nc.addView(slider("Max (0 = auto)", cfg.notifMax, 0, 12, "", v -> cfg.notifMax = v));
-        nc.addView(tapRow("Background: " + (cfgP.notifBg ? "Custom" : "Stock"), v ->
-                NotifBgDialog.show(this, cfgP.notifBg, cfgP.notifBgColor, (custom, argb) -> {
-                    cfgP.notifBg = custom;
-                    cfgP.notifBgColor = argb;
-                    cfgL.notifBg = custom;
-                    cfgL.notifBgColor = argb;
-                    save();
-                    recreate();
-                })));
+        boolean styled = cfgP.notifBg || cfgP.notifText != 0 || cfgP.notifRadius > 0;
+        nc.addView(tapRow("Card style: " + (styled ? "Custom" : "Stock"), v ->
+                NotifBgDialog.show(this, cfgP.notifBg, cfgP.notifBgColor, cfgP.notifRadius, cfgP.notifText,
+                        (custom, argb, radius, textMode) -> {
+                            for (Config c : new Config[]{cfgP, cfgL}) {
+                                c.notifBg = custom;
+                                c.notifBgColor = argb;
+                                c.notifRadius = radius;
+                                c.notifText = textMode;
+                            }
+                            save();
+                            recreate();
+                        })));
         nc.addView(tapRow("Reset", v -> {
             cfg.notifW = 100; cfg.notifH = 100; cfg.notifDx = 0; cfg.notifDy = 0;
             save();
@@ -312,6 +316,7 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
         tc.addView(tapRow("Theme: " + themeName(Ui.mode(this)), v -> showTheme()));
         tc.addView(tapRow("Tasker & intents", v -> showExternal()));
         tc.addView(tapRow("Restart SystemUI", v -> runRoot("killall com.android.systemui", "Restarting SystemUI")));
+        tc.addView(tapRow("Safe mode", v -> showSafeMode()));
         tc.addView(tapRow("Grant widget access", v -> runRoot("cmd appwidget grantbind --package com.android.systemui", "Done")));
         tc.addView(tapRow("Advanced", v -> showAdvanced()));
         put(right, tc);
@@ -352,6 +357,25 @@ public class MainActivity extends BaseActivity implements GridEditorView.Host {
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         dialog().setTitle("Tasker & intents").setView(sv).setPositiveButton("Close", null).show();
+    }
+
+    private void showSafeMode() {
+        new Thread(() -> {
+            final boolean on = SafeMode.isOn(this);
+            runOnUiThread(() -> dialog().setTitle("Safe mode: " + (on ? "ON" : "off"))
+                    .setMessage(on
+                            ? "Lock Editor is not changing SystemUI at all. Turn it off to bring your lock screen layout back (SystemUI restarts)."
+                            : "Turn it on to stop Lock Editor from changing SystemUI (SystemUI restarts).\n\n"
+                            + "It also turns itself on if SystemUI restarts 5 times within 90 seconds, which means something is crashing it.\n\n"
+                            + "Without this app: create or delete the file lockeditor_safe in SystemUI's data folder "
+                            + "(/data/user/0/com.android.systemui) with root or adb, then restart SystemUI.")
+                    .setPositiveButton(on ? "Turn off" : "Turn on", (x, w) -> new Thread(() -> {
+                        boolean ok = SafeMode.setOn(this, !on);
+                        runOnUiThread(() -> Toast.makeText(this, ok ? (on ? "Safe mode off" : "Safe mode on")
+                                : "Root command failed (is root granted to Lock Editor?)", Toast.LENGTH_SHORT).show());
+                    }).start())
+                    .setNegativeButton("Cancel", null).show());
+        }).start();
     }
 
     private void showTheme() {

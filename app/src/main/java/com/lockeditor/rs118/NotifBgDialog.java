@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -20,28 +21,41 @@ import android.widget.TextView;
 
 import java.util.Locale;
 
-/** Picks the colour and opacity of the notification cards on the lock screen. */
+/** Style of the notification cards on the lock screen: background colour and opacity, corner radius, text colour. */
 public final class NotifBgDialog {
-    public interface OnApply { void apply(boolean custom, int argb); }
+    public interface OnApply { void apply(boolean custom, int argb, int radiusDp, int textMode); }
 
     private static final int[] SWATCHES = {0x000000, 0x202124, 0x0D1B3A, 0x3B5BDB, 0x6A1B9A, 0xB3261E, 0x1B7F4B, 0xE0A100, 0xFFFFFF};
+    private static final String[] TEXT_MODES = {"Stock", "Auto", "Light", "Dark"};
 
     private NotifBgDialog() { }
 
-    private static GradientDrawable shape(Activity a, int color, int radiusDp, int strokeColor) {
+    private static GradientDrawable shape(Activity a, int color, float radiusDp, int strokeColor) {
+        float d = a.getResources().getDisplayMetrics().density;
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        g.setCornerRadius(radiusDp * a.getResources().getDisplayMetrics().density);
-        if (strokeColor != 0) g.setStroke(Math.round(a.getResources().getDisplayMetrics().density), strokeColor);
+        g.setCornerRadius(radiusDp * d);
+        if (strokeColor != 0) g.setStroke(Math.round(d), strokeColor);
         return g;
     }
 
-    public static void show(final Activity a, boolean customNow, int argbNow, final OnApply cb) {
+    private static TextView label(Activity a, Ui ui, String s, float d) {
+        TextView t = new TextView(a);
+        t.setText(s);
+        t.setTextColor(ui.sub);
+        t.setTextSize(12);
+        t.setPadding(0, Math.round(12 * d), 0, Math.round(6 * d));
+        return t;
+    }
+
+    public static void show(final Activity a, boolean customNow, int argbNow, int radiusNow, int textNow, final OnApply cb) {
         final Ui ui = new Ui(a);
         final float d = a.getResources().getDisplayMetrics().density;
         final boolean[] custom = {customNow};
         final int[] rgb = {argbNow & 0xFFFFFF};
         final int[] alpha = {Math.round((argbNow >>> 24) * 100f / 255f)};
+        final int[] radius = {Math.max(0, Math.min(32, radiusNow))};
+        final int[] text = {Math.max(0, Math.min(3, textNow))};
 
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -57,27 +71,28 @@ public final class NotifBgDialog {
         // preview over a grey backdrop so the opacity is visible
         FrameLayout backdrop = new FrameLayout(a);
         backdrop.setBackground(shape(a, 0xFF808080, 12, 0));
-        final View prev = new View(a);
-        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(-1, Math.round(56 * d));
+        final TextView prev = new TextView(a);
+        prev.setText("Notification text");
+        prev.setTextSize(14);
+        prev.setGravity(Gravity.CENTER_VERTICAL);
+        prev.setPadding(Math.round(16 * d), 0, Math.round(16 * d), 0);
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(-1, Math.round(60 * d));
         plp.setMargins(Math.round(12 * d), Math.round(12 * d), Math.round(12 * d), Math.round(12 * d));
         backdrop.addView(prev, plp);
         box.addView(backdrop, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView cl = new TextView(a);
-        cl.setText("Color");
-        cl.setTextColor(ui.sub);
-        cl.setTextSize(12);
-        cl.setPadding(0, Math.round(12 * d), 0, Math.round(6 * d));
-        box.addView(cl);
+        box.addView(label(a, ui, "Color", d));
 
         final EditText hex = new EditText(a);
         final TextView opLabel = new TextView(a);
+        final TextView radLabel = new TextView(a);
+        final TextView[] textBtns = new TextView[TEXT_MODES.length];
         final Runnable[] refresh = new Runnable[1];
 
         LinearLayout sws = new LinearLayout(a);
         for (final int c : SWATCHES) {
             View s = new View(a);
-            s.setBackground(shape(a, 0xFF000000 | c, 17, ui.line));
+            s.setBackground(shape(a, 0xFF000000 | c, 15, ui.line));
             s.setOnClickListener(v -> {
                 rgb[0] = c;
                 hex.setText(String.format(Locale.US, "%06X", c));
@@ -87,7 +102,7 @@ public final class NotifBgDialog {
             lp.rightMargin = Math.round(6 * d);
             sws.addView(s, lp);
         }
-        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(a);
+        HorizontalScrollView hs = new HorizontalScrollView(a);
         hs.setHorizontalScrollBarEnabled(false);
         hs.addView(sws);
         box.addView(hs);
@@ -122,34 +137,72 @@ public final class NotifBgDialog {
         sb.setProgressTintList(android.content.res.ColorStateList.valueOf(ui.acc));
         sb.setThumbTintList(android.content.res.ColorStateList.valueOf(ui.acc));
         sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                alpha[0] = p;
-                refresh[0].run();
-            }
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) { alpha[0] = p; refresh[0].run(); }
             @Override public void onStartTrackingTouch(SeekBar s) { }
             @Override public void onStopTrackingTouch(SeekBar s) { }
         });
         box.addView(sb, new LinearLayout.LayoutParams(-1, Math.round(36 * d)));
 
+        radLabel.setTextColor(ui.txt);
+        radLabel.setTextSize(13);
+        radLabel.setPadding(0, Math.round(4 * d), 0, 0);
+        box.addView(radLabel);
+        SeekBar rb = new SeekBar(a);
+        rb.setMax(32);
+        rb.setProgress(radius[0]);
+        rb.setProgressTintList(android.content.res.ColorStateList.valueOf(ui.acc));
+        rb.setThumbTintList(android.content.res.ColorStateList.valueOf(ui.acc));
+        rb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) { radius[0] = p; refresh[0].run(); }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        box.addView(rb, new LinearLayout.LayoutParams(-1, Math.round(36 * d)));
+
+        box.addView(label(a, ui, "Text color", d));
+        LinearLayout tr = new LinearLayout(a);
+        for (int i = 0; i < TEXT_MODES.length; i++) {
+            final int idx = i;
+            TextView t = new TextView(a);
+            t.setText(TEXT_MODES[i]);
+            t.setTextSize(13);
+            t.setGravity(Gravity.CENTER);
+            t.setOnClickListener(v -> { text[0] = idx; refresh[0].run(); });
+            textBtns[i] = t;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Math.round(38 * d), 1f);
+            lp.rightMargin = Math.round(4 * d);
+            tr.addView(t, lp);
+        }
+        box.addView(tr);
+
         TextView note = new TextView(a);
-        note.setText("Replaces the colour of the notification cards on the lock screen (the original background is not drawn). "
-                + "Their text keeps its colour, so pick a dark colour if the text is white.");
+        note.setText("Applies to notification cards on the lock screen only. Auto picks light or dark text from the card colour. "
+                + "Text colour and corner radius work together with the custom background.");
         note.setTextColor(ui.sub);
         note.setTextSize(11);
-        note.setPadding(0, Math.round(6 * d), 0, 0);
+        note.setPadding(0, Math.round(8 * d), 0, 0);
         box.addView(note);
 
         refresh[0] = () -> {
             int argb = (Math.round(alpha[0] * 255f / 100f) << 24) | rgb[0];
-            prev.setBackground(shape(a, argb, 14, 0));
+            prev.setBackground(shape(a, argb, radius[0] > 0 ? radius[0] : 12, 0));
+            int tc = Config.notifTextColor(text[0], true, argb);
+            prev.setTextColor(tc != 0 ? tc : Color.WHITE);
             opLabel.setText("Opacity  " + alpha[0] + "%");
+            radLabel.setText(radius[0] == 0 ? "Corner radius  stock" : "Corner radius  " + radius[0] + " dp");
+            for (int i = 0; i < textBtns.length; i++) {
+                boolean on = i == text[0];
+                textBtns[i].setBackground(shape(a, on ? ui.acc : ui.track, 14, 0));
+                textBtns[i].setTextColor(on ? Color.WHITE : ui.txt);
+            }
         };
         refresh[0].run();
 
         ScrollView sv = new ScrollView(a);
         sv.addView(box);
-        new AlertDialog.Builder(a, ui.dialogTheme()).setTitle("Notification background").setView(sv)
-                .setPositiveButton("Apply", (x, w) -> cb.apply(custom[0], (Math.round(alpha[0] * 255f / 100f) << 24) | rgb[0]))
+        new AlertDialog.Builder(a, ui.dialogTheme()).setTitle("Notification card style").setView(sv)
+                .setPositiveButton("Apply", (x, w) ->
+                        cb.apply(custom[0], (Math.round(alpha[0] * 255f / 100f) << 24) | rgb[0], radius[0], text[0]))
                 .setNegativeButton("Cancel", null).show();
     }
 }
